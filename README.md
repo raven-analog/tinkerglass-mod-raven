@@ -23,7 +23,7 @@ To build from this checkout, install Node 24, pnpm 12.23.0 and the Android NDK, 
 ```sh
 git clone https://github.com/tinkerglass-org/tinkerglass.git
 cd tinkerglass
-git checkout 27ce5cb5b4efb7c64e112eaace8b85d094d12366
+git checkout fc3614797a3bb6ba793be9da451d31a71dae0663
 pnpm install --frozen-lockfile
 ./tg dev pack --dir=../tinkerglass-mod-raven
 ```
@@ -34,7 +34,7 @@ The archive is written to `tinkerglass/out/tinkerglass-mod.zip`.
 
 - **Sync Raven** checks every hour for a new stable [Raven](https://github.com/raven-analog/raven) release and mirrors it, so all work happens in Raven and this repository only follows. A release without the TinkerGlass export (`host/raven_analog/tg_mod.py`) or older than the current mirror is skipped. Run the workflow manually with a version branch such as `v0.1.9.2` to test a branch.
 - The workflow builds the G3 mod and checks compatibility with the TinkerGlass planner before replacing `src/`, `assets/`, `mod.json`, `SOURCE.json` and `NOTICE`. The workflows and this README stay in this repository.
-- The marketplace version comes from `tinkerglass/MOD_VERSION` in Raven. Bump it in Raven before the next mod release. Only a matching `v<version>` tag pushed here runs the [TinkerGlass release workflow](https://github.com/tinkerglass-org/tinkerglass/blob/27ce5cb5b4efb7c64e112eaace8b85d094d12366/.github/workflows/mod-release.yml), which signs, publishes and announces the package.
+- The marketplace version comes from `tinkerglass/MOD_VERSION` in Raven. Bump it in Raven before the next mod release. Only a matching `v<version>` tag pushed here runs the [TinkerGlass release workflow](https://github.com/tinkerglass-org/tinkerglass/blob/fc3614797a3bb6ba793be9da451d31a71dae0663/.github/workflows/mod-release.yml), which signs, publishes and announces the package.
 
 ## License
 

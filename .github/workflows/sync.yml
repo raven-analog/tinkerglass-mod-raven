@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: tinkerglass-org/tinkerglass
-          ref: 27ce5cb5b4efb7c64e112eaace8b85d094d12366
+          ref: fc3614797a3bb6ba793be9da451d31a71dae0663
           path: sdk
           persist-credentials: false
       - uses: actions/setup-python@v5
