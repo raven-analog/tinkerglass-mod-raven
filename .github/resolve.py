@@ -1,9 +1,12 @@
-"""Resolve one explicit Raven version branch or the latest stable release."""
+"""Resolve the Raven commit to mirror: raven/main by default, or one explicit version branch."""
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+
+EXPORTER = "host/raven_analog/tg_mod.py"
+VERSION_BRANCH = re.compile(r"v([0-9]+(?:\.[0-9]+){2,3})")
 
 
 def api(endpoint):
@@ -11,32 +14,38 @@ def api(endpoint):
         ["gh", "api", "repos/raven-analog/raven/" + endpoint], text=True))
 
 
-def version_key(version):
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version):
-        raise ValueError(f"Expected a numeric Raven version, got {version!r}")
-    return tuple(map(int, version.split(".")))
+def has_exporter(commit):
+    try:
+        api(f"contents/{EXPORTER}?ref={commit}")
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
+def main_version(commit):
+    """The version branch whose pull request put this commit on main, else the latest release."""
+    for pr in api(f"commits/{commit}/pulls"):
+        m = VERSION_BRANCH.fullmatch(pr["head"]["ref"])
+        if pr.get("merged_at") and pr["base"]["ref"] == "main" and m:
+            return m.group(1)
+    return api("releases/latest")["tag_name"].removeprefix("v")
 
 
 def resolve(current, branch):
     if branch:
-        if not branch.startswith("v"):
+        m = VERSION_BRANCH.fullmatch(branch)
+        if not m:
             raise ValueError("Choose a Raven version branch, e.g. v0.1.9.2")
-        version = branch[1:]
-        version_key(version)
-        commit = api("branches/" + branch)["commit"]["sha"]
+        commit, version = api("branches/" + branch)["commit"]["sha"], m.group(1)
     else:
-        latest = api("releases/latest")
-        if latest["draft"] or latest["prerelease"]:
-            raise ValueError("Expected a published stable release")
-        tag = latest["tag_name"]
-        version = tag.removeprefix("v")
-        if version_key(version) < version_key(current["version"]):
-            print(f"Skipping older Raven release {tag}")
+        commit = api("commits/main")["sha"]
+        if commit == current["commit"]:
+            print("Already synced with raven/main")
             return
-        commit = api("commits/refs/tags/" + tag)["sha"]
-        if commit == current["commit"] and version == current["version"]:
-            print("Already synced")
+        if not has_exporter(commit):
+            print(f"raven/main@{commit[:7]} has no {EXPORTER} yet; keeping the current mirror")
             return
+        version = main_version(commit)
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Invalid source revision")
     print(f"Selected Raven {version} at {commit}")

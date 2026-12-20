@@ -32,7 +32,7 @@ The archive is written to `tinkerglass/out/tinkerglass-mod.zip`.
 
 ## Sync and release
 
-- **Sync Raven** checks for a new stable Raven release every six hours. It skips older releases. Run the workflow manually with a version branch such as `v0.1.9.2` to test a branch.
+- **Sync Raven** mirrors `raven/main` every hour, so all work happens in [Raven](https://github.com/raven-analog/raven) and this repository only follows. A `main` commit without the TinkerGlass export (`host/raven_analog/tg_mod.py`) leaves the current mirror in place. Run the workflow manually with a version branch such as `v0.1.9.2` to test a branch.
 - The workflow builds the G3 mod and checks compatibility with the TinkerGlass planner before replacing `src/`, `assets/`, `mod.json`, `SOURCE.json` and `NOTICE`. The workflows and this README stay in this repository.
 - The marketplace version comes from `tinkerglass/MOD_VERSION` in Raven. Bump it in Raven before the next mod release. Only a matching `v<version>` tag pushed here runs the [TinkerGlass release workflow](https://github.com/tinkerglass-org/tinkerglass/blob/27ce5cb5b4efb7c64e112eaace8b85d094d12366/.github/workflows/mod-release.yml), which signs, publishes and announces the package.
 
