@@ -4,7 +4,7 @@ Analog mod, made by the same developers as C5VRX
 
 **Install only one analog mod at a time.** Deselect Analog FPV and stop standalone Raven before using this mod.
 
-Raven adds **Raven Analog** to **Select Aircraft** on DJI Goggles 3 running firmware **01.00.1600**. Open the TinkerGlass Mods console for band search and channels. The receiver uses the gogglesâ€™ radio for 5.8 GHz analog video. The digital link is unavailable in analog mode.
+Raven adds **Raven Analog** to **Select Aircraft** on DJI Goggles 3 running firmware **01.00.1600**. Open the TinkerGlass Mods console for band search and channels. The receiver uses the goggles’ radio for 5.8 GHz analog video. The digital link is unavailable in analog mode.
 
 This is an alpha build. The package and install planner have been tested on the host. Operation on goggles still needs verification.
 
