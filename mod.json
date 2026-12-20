@@ -1,0 +1,123 @@
+{
+  "schema": 3,
+  "id": "twotoz_analog",
+  "name": "Raven Analog",
+  "version": "0.1.92",
+  "summary": "Analog mod, made by the same developers as C5VRX",
+  "description": "Install only one analog mod at a time. Deselect Analog FPV and stop standalone Raven first. Select Raven Analog in Select Aircraft to use the 5.8 GHz receiver. Raven 0.1.9.2 for Goggles 3 firmware 01.00.1600 only.",
+  "authors": [
+    "Twotoz"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/raven-analog/tinkerglass-mod-raven",
+    "issues": "https://github.com/raven-analog/raven/issues"
+  },
+  "requires": {
+    "core.menu": "^1.1.0",
+    "core.display": "^1.1.0"
+  },
+  "default": false,
+  "capabilities": [
+    "Install only one analog mod at a time.",
+    "Uses the goggles' radio for analog video. The digital link is unavailable while analog is active.",
+    "Adds Raven Analog to Select Aircraft and uses VIDEO0 under the DJI menus.",
+    "Restores digital reception on exit and supports native recording."
+  ],
+  "assets": [
+    "assets/NOTICE",
+    "assets/tile.rgba",
+    "assets/icon.rgba",
+    "assets/raven_logo.rgba",
+    "assets/rk_s2_hook_g3_1600_fm_quad.bin",
+    "assets/rk_cp_fusion_g3_1600.bin"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "src/native_ui/*.c"
+      ],
+      "include": [
+        "src/native_ui"
+      ],
+      "cflags": [
+        "-DRAVEN_TG_MOD"
+      ]
+    },
+    "bins": {
+      "analog_view": {
+        "src": [
+          "src/analog_view.c",
+          "src/ui/raven_ui.c"
+        ],
+        "include": [
+          "src/receiver/s2"
+        ],
+        "use": [
+          "ui"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ],
+        "cflags": [
+          "-DRAVEN_TG_MOD"
+        ]
+      },
+      "analog_channels": {
+        "src": [
+          "src/analog_channels.c",
+          "src/ui/raven_ui.c"
+        ],
+        "use": [
+          "ui"
+        ],
+        "libs": [
+          "m"
+        ],
+        "cflags": [
+          "-DRAVEN_TG_MOD"
+        ]
+      },
+      "rk_analogd": {
+        "src": [
+          "src/receiver/device/rk_analogd.c",
+          "src/receiver/device/rk_cvbs_demod.c"
+        ],
+        "include": [
+          "src/receiver/s2"
+        ],
+        "cflags": [
+          "-ffreestanding",
+          "-fno-builtin",
+          "-fno-stack-protector",
+          "-mno-outline-atomics",
+          "-nostdlib",
+          "-Wl,-e,_start,-no-pie",
+          "-static",
+          "-Wno-unused-command-line-argument",
+          "-DRAVEN_TG_MOD"
+        ]
+      }
+    }
+  },
+  "menu": [
+    {
+      "label": "Band Search & Channels",
+      "subtitle": "Install only one analog mod at a time.",
+      "icon": "assets/icon.rgba",
+      "run": "analog_channels",
+      "args": [],
+      "priority": 299,
+      "kind": "app"
+    }
+  ],
+  "sdk": "^1.1.0",
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
+  "maturity": "alpha",
+  "conflicts": {
+    "analog": "*"
+  }
+}

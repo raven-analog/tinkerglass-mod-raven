@@ -1,0 +1,71 @@
+Raven
+Copyright (C) 2026 the DJIGoggles3Analog contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY;
+see the GNU AGPL for details. Source: https://github.com/raven-analog/raven
+Original project: https://github.com/wiekstras/DJIGoggles3Analog
+
+Third-party code
+----------------
+OpenDJI, Copyright (c) 2026 LAP87, MIT License (third_party/opendji/LICENSE).
+https://github.com/LAP87/OpenDJI, commit c140dbf24e30af73329390961a078cb39a349c94.
+Files copied unmodified are under third_party/opendji/. Files derived from OpenDJI
+(s2/rk_s2_hook.c, device/rk_cvbs_demod.c) keep the MIT notice.
+
+Tinkerglass, AGPL-3.0-or-later, https://github.com/MacieGx/tinkerglass,
+commit ba50092de23b378582128c40d020d48564c4f1cd.
+Native DJI UI hooks (tinkerglass/twotoz_analog/native_ui/*), VIDEO0 HAL plane setup
+(tinkerglass/twotoz_analog/video0_plane.h), and on-device Sparrow2 loader
+(tinkerglass/twotoz_analog/sparrow_load.h) are adapted from Tinkerglass
+mods/analog/ and device/core/display/bgsupp.h.
+The IQ8X4 path-mode alignment
+(rk_cal_align in s2/rk_s2_hook.c) and the IQ8X4 capture facts (stock dump word with mask 0x0f,
+record layout, stock-written ring areas) come from tinkerglass-org/tinkerglass
+mods/analog/hook/hook.c and README.md, commit 7e2587e (that hook.c is SPDX MIT, Copyright (c)
+2026 LAP87 and contributors). The receive gain control in device/rk_analogd.c (gain table
+addresses and stock values, the gapless search-state write, and the shape of the gain loop) follows
+tinkerglass-org/tinkerglass mods/analog/view/radio.c and gain.h, commit 7c6f29f (AGPL-3.0-or-later,
+Copyright Zuim and contributors). The decoder's colour (ACC, the burst-phase colour killer and
+the NTSC setup in device/rk_cvbs_demod.c) follows tinkerglass-org/tinkerglass
+mods/analog/view/fm_cvbs_demod.c, commit 7c6f29f (AGPL-3.0-or-later, Copyright Zuim and
+contributors), which credits FelipeCris (LAP87/OpenDJI PR #6) for the ACC idea. The hook's fast
+gain (s2/rk_fast_gain.h, the RK_FAST_GAIN part of s2/rk_s2_hook.c) and the search hold's wait for
+two closed receive windows follow tinkerglass-org/tinkerglass PR #125, commits 8ec048e and 4038b72:
+mods/analog/view/fastgain.h (AGPL-3.0-or-later, Copyright Zuim and contributors) and
+mods/analog/hook/hook.c (radio-chip bus registers, gain words and table; SPDX MIT, Copyright (c)
+2026 LAP87 and contributors). The 20 MHz receive path (the L1C receiver-count word, the stock
+20 MHz I/Q area and the quiet ring window at 0x732f0000, averaging sample pairs back to
+15.36 MS/s; s2/rk_s2_hook.c, s2/rk_m7_cache.h and the byte-wise IQ8X4 pair mean in
+s2/demods/fm_quad/) follows the same hook.c (SPDX MIT, Copyright (c) 2026 LAP87 and contributors).
+
+Hardware references
+-------------------
+AnalG3N (https://github.com/0x796935/AnalG3N), sdr/s2_cp_offload.h, reports the
+Goggles 3 firmware 01.00.1600 CP RAM map used by s2/rk_cp_fusion.h.
+Earlier I/Q fusion design notes cited C5VRX Triversity (https://github.com/Twotoz/triversity)
+as inspiration.
+
+Not affiliated with, authorised or endorsed by DJI. DJI and DJI Goggles are trademarks of
+SZ DJI Technology Co., Ltd.
+
+standalone/runtime is a cut-down copy of tinkerglass-org/tinkerglass (commit 8c953eb, with
+tinkerglass/core.patch): tgd, the loader, core.display, core.menu (reduced to the app launcher),
+the UI toolkit and the SDK, modified for Raven 2026-12-13 (own paths, no hub, control link, USB
+mode or settings). AGPL-3.0-or-later, Copyright Zuim and contributors; toolya -
+https://toolya.dev; natartos, Copyright grom-labs. See standalone/NOTICE, which keeps
+tinkerglass' notice in full.
+
+tinkerglass/ holds the tinkerglass side of the try-out route (host/raven_analog/tryout.py):
+tinkerglass/twotoz_analog is the mod shell adapted to tinkerglass (from the files credited above), and
+tinkerglass/core.patch modifies tinkerglass-org/tinkerglass at the commit in tinkerglass/UPSTREAM
+(device/core/display/display.c, device/lib/ui/*). Applied, it is a modified version of tinkerglass
+(AGPL-3.0-or-later, Copyright Zuim and contributors; toolya - https://toolya.dev), 2026-12-11, not
+endorsed by the tinkerglass project.
+
+README images
+-------------
+docs/readme/feed.jpg (also the background of docs/readme/hero.webp, the interface pictures and the
+goggles' home screen background standalone/runtime/core/assets/raven_background.jpg):
+photo by michasager on Pixabay, free for use under the Pixabay Content License.

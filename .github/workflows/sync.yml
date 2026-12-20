@@ -1,0 +1,123 @@
+name: Sync Raven
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Raven version branch (e.g. v0.1.9.2). Leave empty for the latest stable release."
+        type: string
+        required: false
+
+concurrency:
+  group: sync-raven
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+        run: python3 .github/resolve.py
+
+  export:
+    needs: resolve
+    if: needs.resolve.outputs.commit != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: raven-analog/raven
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: raven
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tinkerglass-org/tinkerglass
+          ref: 27ce5cb5b4efb7c64e112eaace8b85d094d12366
+          path: sdk
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: sdk/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: sdk
+      - name: Export G3 1600 and verify the mod with the TinkerGlass planner
+        working-directory: raven/host
+        env:
+          RAVEN_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          python -m raven_analog.tg_mod --sdk ../../sdk --export ../../snapshot
+          node tests/check_tg_mod.mjs ../../sdk ../build/tinkerglass/tinkerglass-mod.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-source
+          path: snapshot/
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raven-tinkerglass-g3_1600
+          path: raven/build/tinkerglass/tinkerglass-mod.zip
+          if-no-files-found: error
+
+  sync:
+    needs: [resolve, export]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: mod-source
+          path: snapshot
+      - name: Update only generated files
+        working-directory: mod
+        env:
+          REVISION: ${{ needs.resolve.outputs.commit }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          test "$(jq -r .commit ../snapshot/SOURCE.json)" = "$REVISION"
+          test "$(jq -r .version ../snapshot/SOURCE.json)" = "$VERSION"
+          test "$(jq -r .profile ../snapshot/SOURCE.json)" = g3_1600
+          for folder in src assets; do
+            rsync -r --delete "../snapshot/$folder/" "$folder/"
+          done
+          cp ../snapshot/{SOURCE.json,mod.json,NOTICE} .
+          git add -- src assets SOURCE.json mod.json NOTICE
+          if git diff --cached --quiet; then
+            echo "Already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Sync Raven $VERSION from raven-analog/raven@$REVISION"
+          git push origin HEAD:main
