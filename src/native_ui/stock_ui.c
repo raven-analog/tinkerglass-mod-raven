@@ -362,26 +362,30 @@ void stock_ui_set(int analog, int connecting, const char *message)
 
 #define TILE_W 200
 #define TILE_H 120
+#define MORE_ICON 104
 static unsigned char g_icon[TILE_W * TILE_H * 4];
 static int g_icon_ok;
 static uint64_t xy(int x, int y) { return (uint32_t)x | (uint64_t)(uint32_t)y << 32; }
 
-static void icon_load(void)
+/* Read an NC01 asset centred into a w x h premultiplied BGRA picture. */
+static int nc01_load(const char *name, unsigned char *out, int tw, int th)
 {
     static unsigned char line[256 * 4];
     unsigned char h[12];
     char p[256];
-    if (H->path(TG_PATH_KIND_FILES, NULL, p, (int)sizeof p - 24) < 0) return;
-    strcat(p, "/assets/tile.rgba");
+    int ok = 0;
+    if (H->path(TG_PATH_KIND_FILES, NULL, p, (int)sizeof p - 40) < 0) return 0;
+    strcat(p, "/assets/");
+    strcat(p, name);
     int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
+    if (fd < 0) return 0;
     if (read(fd, h, 12) == 12 && !memcmp(h, "NC01", 4)) {
-        const int w = h[4] | h[5] << 8, n = h[8] | h[9] << 8, x0 = (TILE_W - w) / 2, y0 = (TILE_H - n) / 2;
-        g_icon_ok = w > 0 && n > 0 && w <= TILE_W && n <= TILE_H;
-        for (int y = 0; g_icon_ok && y < n; y++) {
-            if (read(fd, line, (size_t)w * 4) != w * 4) { g_icon_ok = 0; break; }
+        const int w = h[4] | h[5] << 8, n = h[8] | h[9] << 8, x0 = (tw - w) / 2, y0 = (th - n) / 2;
+        ok = w > 0 && n > 0 && w <= tw && n <= th && w <= 256;
+        for (int y = 0; ok && y < n; y++) {
+            if (read(fd, line, (size_t)w * 4) != w * 4) { ok = 0; break; }
             for (int x = 0; x < w; x++) {
-                unsigned char *d = g_icon + ((y0 + y) * TILE_W + x0 + x) * 4;
+                unsigned char *d = out + ((y0 + y) * tw + x0 + x) * 4;
                 const unsigned a = line[4 * x + 3];
                 for (int c = 0; c < 3; c++) d[c] = (unsigned char)((line[4 * x + 2 - c] * a + 127) / 255);
                 d[3] = (unsigned char)a;
@@ -389,17 +393,23 @@ static void icon_load(void)
         }
     }
     close(fd);
+    return ok;
 }
 
-void *stock_ui_icon(void)
+static void icon_load(void)
 {
-    if (!g_icon_ok) return NULL;
-    unsigned char *raw = U.create_bmp(0, xy(TILE_W, TILE_H), 0, 1);
-    unsigned char *lk = raw ? U.lock_bmp(raw, 0, 0, xy(TILE_W, TILE_H), 0, 1) : NULL;
+    g_icon_ok = nc01_load("tile.rgba", g_icon, TILE_W, TILE_H);
+}
+
+/* A ResourcesBitmap holding a w x h picture from nc01_load. */
+static void *make_bitmap(const unsigned char *pic, int w, int h)
+{
+    unsigned char *raw = U.create_bmp(0, xy(w, h), 0, 1);
+    unsigned char *lk = raw ? U.lock_bmp(raw, 0, 0, xy(w, h), 0, 1) : NULL;
     if (!lk) return NULL;
     unsigned char *px = *(unsigned char **)lk;
-    const int dx = *(int *)(lk + 8), dy = *(int *)(lk + 12), ok = px && dx == 4 && dy >= TILE_W * 4;
-    for (int y = 0; ok && y < TILE_H; y++) memcpy(px + (long)y * dy, g_icon + y * TILE_W * 4, TILE_W * 4);
+    const int dx = *(int *)(lk + 8), dy = *(int *)(lk + 12), ok = px && dx == 4 && dy >= w * 4;
+    for (int y = 0; ok && y < h; y++) memcpy(px + (long)y * dy, pic + y * w * 4, (size_t)w * 4);
     U.unlock_bmp(lk);
     unsigned char *o = ok ? U.new_obj(U.res_bmp, 0) : NULL;
     if (!o) return NULL;
@@ -411,12 +421,19 @@ void *stock_ui_icon(void)
     return o;
 }
 
+void *stock_ui_icon(void)
+{
+    return g_icon_ok ? make_bitmap(g_icon, TILE_W, TILE_H) : NULL;
+}
+
 #ifdef RAVEN_STANDALONE
 /* More menu adapter derived from Tinkerglass device/core/menu/menu.c
  * (Zuim and contributors, based on natartos by grom-labs, AGPL-3.0-or-later).
  * Each row needs its own backing objects for the lifetime of the menu. */
 struct more_row {
     uintptr_t item[32], action[8];
+    unsigned char icon[MORE_ICON * MORE_ICON * 4];   /* white OEM-style line icon */
+    int icon_ok;
 };
 static struct {
     void *menu_class;
@@ -458,7 +475,8 @@ static void more_add_row(void *self, const uintptr_t *model, struct more_row *ro
     row->item[4] = (uintptr_t)row->action;
     row->item[16] = (uintptr_t)label;
     row->item[17] = (uintptr_t)subtitle;
-    void *icon = stock_ui_icon();
+    /* Without its own icon the row keeps the stock template's. */
+    void *icon = row->icon_ok ? make_bitmap(row->icon, MORE_ICON, MORE_ICON) : NULL;
     if (icon) row->item[5] = (uintptr_t)icon;
     more.add(self, row->item);
 }
@@ -540,6 +558,10 @@ int stock_ui_start(const tg_host *host)
     *(void **)&more.refresh = dlsym(RTLD_DEFAULT, "MxBindableAbstractMenu_Postreload");
     *(void **)&more.set_count = dlsym(RTLD_DEFAULT, "CoreVerticalList_OnSetNoOfItems");
     more.menu_class = dlsym(RTLD_DEFAULT, "__vmt_DuThemedControlsMoreMenu");
+    more.stock.icon_ok = nc01_load("more_stock.rgba", more.stock.icon, MORE_ICON, MORE_ICON);
+#ifndef RK_N3
+    more.uninstall.icon_ok = nc01_load("more_uninstall.rgba", more.uninstall.icon, MORE_ICON, MORE_ICON);
+#endif
 #endif
     g_display = d;
     return A.motors && g_auto_object ? 0 : -1;

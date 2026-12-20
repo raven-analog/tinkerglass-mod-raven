@@ -1297,7 +1297,10 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                     v0_beam_update(&beam, &shared_canvas->beam, cur_h);
                 }
                 uint32_t shown_count = __atomic_load_n(&shared_canvas->beam.shown, __ATOMIC_RELAXED);
-                fps.output += shown_count - beam_shown;
+                /* The shared counter keeps running across mode switches and viewer restarts:
+                 * a stale baseline is a resync, not a burst of shown fields. */
+                uint32_t shown_delta = shown_count - beam_shown;
+                if (shown_delta <= 64u) fps.output += shown_delta;
                 beam_shown = shown_count;
             }
         }

@@ -353,7 +353,7 @@ static inline void rk_conf_parse(rk_conf_t *c, const char *text)
     c->topbar = 1;
     c->picture = 0;
     c->rf_bw = 1;
-    c->low_latency = rk_latency_normalize(RK_LAT_JIT);
+    c->low_latency = rk_latency_normalize(RK_LAT_PHASELOCK);   /* G3: Low Latency by default */
     if (!text) return;
 
     const char *b = rk_kv_find(text, "band");
@@ -394,7 +394,7 @@ static inline void rk_conf_parse(rk_conf_t *c, const char *text)
     const char *rbw = rk_kv_find(text, "rf_bw");
     /* Legacy Auto settings use the manual 20 MHz default. */
     if (rbw && !strncmp(rbw, "10", 2)) c->rf_bw = 0;
-    int ll = rk_kv_int(text, "low_latency", RK_LAT_JIT);
+    int ll = rk_kv_int(text, "low_latency", RK_LAT_PHASELOCK);
     c->low_latency = rk_latency_normalize(ll);
 }
 
