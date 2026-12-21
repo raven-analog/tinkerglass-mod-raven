@@ -1251,6 +1251,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
             if (fixed_height && beam.state_mu_init) {
                 pthread_mutex_lock(&beam.state_mu);
                 v0_width = aspect.width;
+                v0_bilinear_map_init(&v0_bilinear_filter_g, v0_width);   /* never while the worker scales */
                 v0_pq_level = rk_canvas_pq_level(native_frame->hdr.reserved[RK_CANVAS_PQ]);
                 if (!beam.front) v0_vshift = rk_canvas_pq_vshift(native_frame->hdr.reserved[RK_CANVAS_PQ]);
                 pthread_mutex_unlock(&beam.state_mu);
@@ -1366,6 +1367,11 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                 worker_owns_field = (beam.front != NULL) ||
                     ((use_beam == 1 || beam.pacer.fallback_whole) && beam.tracing && beam.genlock_pushed_us &&
                      v0_now_us() - beam.genlock_pushed_us < 25000u);
+                /* PhaseLock already pushed exactly this field while acquiring. The first present
+                 * stays here: it takes the lease and reports the picture. */
+                if (!worker_owns_field && viewing_reported && native_frame)
+                    worker_owns_field = v0_beam_field_shown(&beam, &shared_canvas->beam,
+                        (uint32_t)(native_frame - shared_canvas->frames) + 1u);
                 if (!worker_owns_field && use_beam == 2 && beam.seed && rk_beam_clock_matches(&beam.clock, height)) {
                     seed_ret_before = v0_returned_count();
                     beam_target = &seeded_front;
@@ -1418,7 +1424,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                                            native_frame ? &native_frame->pixels : NULL,
                                            native_frame ? native_frame->hdr.h : HEIGHT, aspect.crop, VIEW_FPS_OVERLAY, &fps,
                                            rx_us && field != last_field, beam_target,
-                                           native_frame && rk_canvas_bw20(native_frame->hdr.reserved[RK_CANVAS_PQ]));
+                                           V0_BILINEAR_ALWAYS || (native_frame && rk_canvas_bw20(native_frame->hdr.reserved[RK_CANVAS_PQ])));
             if (present == 0 && native_frame && shared_canvas) {
                 /* Release the whole-field reader pin immediately after scaling/copying pixels. */
                 native_frame = NULL;
@@ -1493,6 +1499,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                 } else {
                     if (beam.state_mu_init) pthread_mutex_lock(&beam.state_mu);
                     uint64_t pushed_us = v0_now_us();
+                    if (beam.front) v0_retire_beam_front(beam.front);   /* the worker armed one meanwhile */
                     beam.front = seeded_front;
                     beam.handover = V0_BEAM_ARMING;
                     beam.arming_started_us = pushed_us;

@@ -146,5 +146,8 @@ void raven_draw_leave(tg_ui *ui, int confirm);                          /* "Leav
 /* A status or error card in the RAVEN look (logo, title, one line), on a cleared canvas: what
  * the view and the channel list show while starting, stopping or after a failure. */
 void raven_draw_message(tg_ui *ui, const char *title, const char *text);
+#if defined(RAVEN_STANDALONE) && !defined(RK_N3)
+void raven_draw_uninstall(tg_ui *ui, int selected);   /* "Uninstall Raven?" (More menu) */
+#endif
 
 #endif

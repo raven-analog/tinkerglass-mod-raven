@@ -193,10 +193,10 @@ static int installed_on_vendor(void)
 static void uninstall_dialog(tg_ui *ui)
 {
     if (!installed_on_vendor()) {
-        tg_ui_message(ui, "Uninstall Raven", "No permanent install detected. Check the web flasher.");
+        raven_draw_message(ui, "Uninstall Raven", "No permanent install detected. Check the web flasher.");
     } else {
         if (!confirm_uninstall(ui)) return;
-        tg_ui_message(ui, "Uninstall Raven", "Removing Raven...");
+        raven_draw_message(ui, "Uninstall Raven", "Removing Raven...");
         if (tg_ui_present(ui) != 0 || !installed_on_vendor() ||
             is_flying_armed() || view_is_running()) return;
         pid_t pid = fork();
@@ -216,7 +216,7 @@ static void uninstall_dialog(tg_ui *ui)
             if (done < 0 && errno != EINTR) break;
             if (tg_ui_key(ui, 100) == TG_UI_EXIT) return;
         }
-        tg_ui_message(ui, "Uninstall Raven", "Removal failed. Use Remove RAVEN in the web flasher.");
+        raven_draw_message(ui, "Uninstall Raven", "Removal failed. Use Remove RAVEN in the web flasher.");
     }
     if (tg_ui_present(ui) == 0) tg_ui_key(ui, 6000);
 }

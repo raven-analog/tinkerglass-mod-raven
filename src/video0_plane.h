@@ -871,6 +871,14 @@ static void v0_scale_nv12_span_cached(const uint8_t *base_y, const uint8_t *base
 
 static struct v0_bilinear_map v0_bilinear_filter_g;
 
+/* G3: bilinear at 10 MHz too, as at 20 MHz. It takes under half the cubic scaler's work (ARM-emulated).
+ * The N3 only runs at 10 MHz and keeps the cubic scaler it was tuned with. */
+#ifdef RK_N3
+#define V0_BILINEAR_ALWAYS 0
+#else
+#define V0_BILINEAR_ALWAYS 1
+#endif
+
 static void v0_scale_nv12_span_bilinear_cached(const uint8_t *base_y, const uint8_t *base_uv,
                                         unsigned height, unsigned avail_first, unsigned avail_end,
                                         unsigned top_y, unsigned bot_y,

@@ -473,7 +473,9 @@ static void v0_jit_update(struct v0_jit_state *jit, struct rk_jit_ring *ring,
         now = v0_now_us();
         struct rk_jit_opportunity opp = {0};
         uint32_t wait_us = 2000u;
-        uint32_t cubic_bound = rk_jit_cost_bound_us(RK_JIT_CUBIC_COST_DEF_US, jit->cubic_peak_us);
+        /* UINT32_MAX: the cubic tier never fits, as rk_jit_band_window does at 20 MHz */
+        uint32_t cubic_bound = V0_BILINEAR_ALWAYS ? UINT32_MAX
+            : rk_jit_cost_bound_us(RK_JIT_CUBIC_COST_DEF_US, jit->cubic_peak_us);
         uint32_t bilin_bound = rk_jit_cost_bound_us(RK_JIT_BILIN_COST_DEF_US, jit->bilin_peak_us);
         uint32_t causal_bound = rk_jit_cost_bound_us(RK_JIT_CAUSAL_COST_DEF_US, jit->causal_peak_us);
         int idx = rk_jit_pick_next_pending_tiers(jit->snap, jit->rendered_gen, pending, num_bands, height,

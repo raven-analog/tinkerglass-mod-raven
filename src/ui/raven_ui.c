@@ -655,6 +655,30 @@ void raven_draw_message(tg_ui *ui, const char *title, const char *text)
     if (text && *text) tg_ui_text(ui, TG_FONT_BODY, x + 48, y + 200, text, RV_MUTED);
 }
 
+#if defined(RAVEN_STANDALONE) && !defined(RK_N3)
+/* "Uninstall Raven?" from DJI's More menu (standalone G3 only, raven_uninstall.h): the card of
+ * raven_draw_message with the two rows of raven_draw_leave. */
+void raven_draw_uninstall(tg_ui *ui, int selected)
+{
+    static const char question[] = "Are you sure you want to uninstall Raven?";
+    static const char kept[] = "Saved channels and settings will be kept.";
+    raven_clear(ui);
+    int w = tg_ui_text_width(ui, TG_FONT_BODY, question) + 96;
+    if (w < 860) w = 860;
+    if (w > TG_UI_W - 80) w = TG_UI_W - 80;
+    const int h = 300 + 2 * ROW_H + 96, x = (TG_UI_W - w) / 2, y = (TG_UI_H - h) / 2;
+    card(ui, x, y, w, h);
+    draw_logo(ui, x + 40, y + 34, 64);
+    tg_ui_rect(ui, x + 26, y + 134, 6, 52, 3, RV_RED);
+    tg_ui_text(ui, TG_FONT_TITLE, x + 48, y + 124, "Uninstall Raven", RV_TEXT);
+    tg_ui_text(ui, TG_FONT_BODY, x + 48, y + 200, question, RV_TEXT);
+    tg_ui_text(ui, TG_FONT_SMALL, x + 48, y + 246, kept, RV_MUTED);
+    row(ui, x, y + 300, w, ROW_H, "Cancel", NULL, ROW_PLAIN, !selected, RV_TEXT);
+    row(ui, x, y + 300 + ROW_H, w, ROW_H, "Uninstall Raven", NULL, ROW_PLAIN, selected, RV_TEXT);
+    hint(ui, x, y + h - 72, w, "OK select   BACK cancel");
+}
+#endif
+
 /* ---- channel grid -------------------------------------------------------------------- */
 static int scan_dbm(const raven_model *m, int band, int ch, int *video)
 {

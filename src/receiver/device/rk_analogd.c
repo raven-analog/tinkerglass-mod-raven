@@ -562,7 +562,7 @@ static u32 g_gateb_cfg;        /* <ipc>/gateb: 1 = arm gate B after a tune (stop
 #define SB_POOL    (CAP_URBS + SB_N)      /* 80 shared slots: 32 in USB + up to 48 in FM ring */
 static u32 g_stream_modes;
 static inline u32 ld_acq(const u32 *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
-static int g_short_blocks = 2; /* 2 = 8 KiB (~0.53 ms), 1 = 16 KiB (~1.07 ms), 0 = 32 KiB */
+static int g_short_blocks = 2; /* 2 = auto (G3 16 KiB, N3 8 KiB), 3 = 8 KiB (~0.53 ms), 1 = 16 KiB (~1.07 ms), 0 = 32 KiB */
 #define SB_HDR     32u
 #define SB_MAGIC   0x31424b52u   /* RKB1 */
 static struct usbdevfs_urb g_urb[CAP_URBS];
@@ -2280,6 +2280,13 @@ static void dc_cal_set(u32 slow)
     (void)s2_cmd(CMD_DC_CAL, slow ? 1u : 0u, 0, 0, 0, NULL, 0, &rsp, &rb, 1, 1000);
 }
 
+/* The hook accepted this bandwidth. The N3 has no 20 MHz to compare with: its colour stays. */
+static void bw_applied(u32 bw)
+{
+    g_bw_cur = bw;
+    rk_cvbs_set_narrow(g_bw20_cap && bw == RK_BW_CODE_10M);
+}
+
 /* Switch active RF bandwidth (4 = 10 MHz Rescue, 5 = 20 MHz) cleanly mid-stream without
  * leaking stale samples or frozen video frames across the transition. */
 static int apply_bw(u32 target_bw)
@@ -2296,7 +2303,7 @@ static int apply_bw(u32 target_bw)
         if (g_search_hold_cfg) search_hold_set(1);
         return -3;
     }
-    g_bw_cur = target_bw;
+    bw_applied(target_bw);
     dc_cal_set(1);
     gain_reset_loop();
     if (g_gain_ok && !g_gain_state) {
@@ -2326,7 +2333,7 @@ static int tune_to(u32 mhz)
     const u32 bw = rk_bw_ctrl_target(&g_bw_ctrl);
     if (s2_cmd(CMD_SET_BW, bw, 0, 0, 0, NULL, 0, &rsp, &rb, 4, 3000) != 0 || rsp.status) return -3;
     if (bw != g_bw_cur) sti(&g_search_held, 0);   /* the hook let a held window go */
-    g_bw_cur = bw;
+    bw_applied(bw);
     /* N3 (g_gain_state == 0): hold before the tune. The hook releases and re-holds inside
      * CMD_TUNE_5G, so the stock search cannot overwrite the slots between the tune write and
      * the lock. G3 keeps its post-tune order (the gain write there opens the held window). */
@@ -2547,7 +2554,7 @@ static void scan_list(const u16 *list, u32 n, int all)
         goto done;
     }
     if (g_bw_cur != 4u) sti(&g_search_held, 0);
-    g_bw_cur = 4u;
+    bw_applied(4u);
     /* Hold a single constant gain (+10 dB) across all 3 L1C search slots during scan so
      * channels aren't randomly measured across stock's [-20, +10, +45] dB sweep. */
     if (n3) {
@@ -3740,9 +3747,10 @@ int c_main(int argc, char **argv)
                     continue;
                 }
                 /* all four chains as IQ8X4 records; the hook checks rate and layout first.
-                 * At 20 MHz, use 16 KiB USB blocks (1.06 ms) instead of 8 KiB (0.53 ms) to
-                 * halve AP block-boundary drain/USB stalls while keeping 10 MHz at 8 KiB. */
-                int blk_mode = (g_bw_cur == RK_BW_CODE_20M && g_short_blocks >= 2) ? 1 : g_short_blocks;
+                 * On the G3, use 16 KiB USB blocks (1.06 ms) instead of 8 KiB (0.53 ms) at both
+                 * bandwidths: half the block-boundary drains and USB wakeups for up to 0.53 ms
+                 * more delay. The N3 keeps 8 KiB. short_blocks = 3 forces 8 KiB, for A/B. */
+                int blk_mode = (g_bw20_cap && g_short_blocks == 2) ? 1 : g_short_blocks;
                 st_rel(&g_stream_modes, g_s2_bench_modes | rk_fm_block_mode(caps, blk_mode));
                 if (g_agc_src.have && !g_agc_src.sent) {
                     struct odji_rsp rsp;

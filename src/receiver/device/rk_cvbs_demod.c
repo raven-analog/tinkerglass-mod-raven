@@ -122,6 +122,10 @@ static struct {
     unsigned field, row;
 } g_acc;
 
+/* 10 MHz reception on a receiver that also has 20 MHz (rk_smart_color_gain). */
+static int g_acc_narrow;
+void rk_cvbs_set_narrow(int narrow) { __atomic_store_n(&g_acc_narrow, narrow != 0, __ATOMIC_RELAXED); }
+
 void rk_cvbs_set_acc(int on)
 {
     g_acc_on = on ? 1 : 0;
@@ -483,6 +487,8 @@ static int rk_acc_burst(float *acc_c, float *acc_s, float amp2, uint64_t start, 
         g_acc.turn = 0.0f;
     }
     const int was_locked = g_acc.regulation.locked;
+    g_acc.regulation.narrow = !__atomic_load_n(&g_acc_narrow, __ATOMIC_RELAXED) ? RK_SC_WIDE
+                              : is_pal ? RK_SC_NARROW_PAL : RK_SC_NARROW_NTSC;
     const int colour_locked = rk_smart_color_update(&g_acc.regulation, usable, amp2, nom2, (unsigned)g_acc_hold);
     if (!was_locked && !usable) {
         /* Reacquire phase while the shared confidence controller remains muted. */

@@ -10,9 +10,12 @@
 #define RK_SC_FULL_CONF 192u
 #define RK_SC_MAX_GAIN 4.0f
 
+enum rk_sc_narrow { RK_SC_WIDE = 0, RK_SC_NARROW_NTSC, RK_SC_NARROW_PAL };
+
 struct rk_smart_color {
     unsigned confidence, locked, sat_q8;
     float amplitude, gain;
+    enum rk_sc_narrow narrow;   /* 10 MHz reception: see rk_smart_color_gain */
 };
 
 static inline float rk_smart_color_sqrt(float value)
@@ -25,7 +28,24 @@ static inline float rk_smart_color_sqrt(float value)
 
 static inline void rk_smart_color_reset(struct rk_smart_color *c)
 {
-    *c = (struct rk_smart_color){0};
+    *c = (struct rk_smart_color){.narrow = c->narrow};
+}
+
+/* ACC gain for a burst of `amplitude` x nominal. The burst sits at blanking, so at 10 MHz the
+ * channel filter can cut one of its two FM sidebands, which halves it, while chroma on mid-grey
+ * keeps both. Full ACC then up to doubles the picture's colour. A burst between half and nominal
+ * can be that or a really weak one, so at 10 MHz correct only part of it (in dB) over that range,
+ * and in full below it: half for NTSC, three quarters for PAL, whose 4.43 MHz subcarrier is so
+ * near the filter's edge that the picture mostly loses a sideband too. 20 MHz passes both
+ * sidebands and keeps the plain ACC. */
+static inline float rk_smart_color_gain(float amplitude, enum rk_sc_narrow narrow)
+{
+    float gain = 1.0f / amplitude;
+    if (narrow != RK_SC_WIDE && amplitude < 1.0f) {
+        const float root = rk_smart_color_sqrt(amplitude > 0.5f ? amplitude : 0.5f);
+        gain *= narrow == RK_SC_NARROW_PAL ? rk_smart_color_sqrt(root) : root;
+    }
+    return gain > RK_SC_MAX_GAIN ? RK_SC_MAX_GAIN : gain;
 }
 
 /* Only a normal vertical blank between adjacent complete fields may retain
@@ -89,8 +109,7 @@ static inline int rk_smart_color_update(struct rk_smart_color *c, int usable,
     }
     c->sat_q8 = c->confidence >= RK_SC_FULL_CONF ? RK_SC_ONE
                  : c->confidence * RK_SC_ONE / RK_SC_FULL_CONF;
-    float gain = 1.0f / c->amplitude;
-    c->gain = gain > RK_SC_MAX_GAIN ? RK_SC_MAX_GAIN : gain;
+    c->gain = rk_smart_color_gain(c->amplitude, c->narrow);
     return 1;
 }
 

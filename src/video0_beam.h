@@ -200,6 +200,9 @@ enum {
     V0_BEAM_RACING = 2,
 };
 
+/* A pushed buffer needs this long before a VSync to be the one that VSync latches. */
+#define V0_BEAM_LATCH_US 1000u
+
 struct v0_beam_state {
     int clock_fd;
     int cmd_fd;
@@ -237,7 +240,8 @@ struct v0_beam_state {
     int fail_reason;                    /* 0=none, 1=eof, 2=tmo, 3=ack0, 4=hv, 5=syncs */
     int32_t last_missed_us;
     const struct rk_nv12_frame *frames; /* shared NV12 slots for zero-copy beam reads */
-    struct v0_row_cache scale_cache[2]; /* persistent horizontal cache across stripes of one field */
+    struct v0_bilinear_rows scale_cache[2]; /* persistent horizontal cache across stripes of one field */
+    uint32_t staged_slot, staged_gen;   /* the source field the worker itself pushed last (slot 0 = none) */
     /* Dedicated RT worker state (zero OSD/menu stalls on incoming stripes) */
     pthread_t worker_tid;
     pthread_mutex_t state_mu;
@@ -502,8 +506,9 @@ static void v0_beam_start_mode(struct v0_beam_state *beam, unsigned fixed_height
     rk_beam_pacer_init(&beam->pacer);
     rk_beam_pacer_set_init_window(&beam->pacer, RK_BEAM_INIT_WINDOW_FIELDS);
     if (mode == 1) beam->pacer.phase_aligned = 1u;
-    v0_row_cache_reset(&beam->scale_cache[0]);
-    v0_row_cache_reset(&beam->scale_cache[1]);
+    v0_bilinear_rows_reset(&beam->scale_cache[0]);
+    v0_bilinear_rows_reset(&beam->scale_cache[1]);
+    v0_bilinear_map_init(&v0_bilinear_filter_g, v0_width);
     beam->panel_sync_allowed = 0;
 
     char build[PROP_VALUE_MAX] = {0};
@@ -693,9 +698,12 @@ static int v0_beam_scale_stripe(struct v0_beam_state *beam, struct rk_beam_ring 
     }
     const struct rk_nv12_pixels *px = &beam->frames[slot - 1u].pixels;
     v0_vshift = vshift;
-    v0_scale_nv12_span_cached(px->y, px->uv, height, end,
-                              from_y, ready_y, from_uv, ready_uv,
-                              dst->y, dst->uv, dst->stride, beam->scale_cache, field);
+    /* Bilinear at both bandwidths: under half the cubic scaler's work, and every
+     * microsecond here comes out of the stripe's scanout margin. The ready rows are the
+     * cubic ones, which include every row the bilinear filter reads. */
+    v0_scale_nv12_span_bilinear_cached(px->y, px->uv, height, 0u, end,
+                                       from_y, ready_y, from_uv, ready_uv,
+                                       dst->y, dst->uv, dst->stride, beam->scale_cache, field);
     __atomic_store_n(&ring->reader_slot, 0u, __ATOMIC_SEQ_CST);
     if (ready_y > from_y) {
         v0_beam_flush(dst->y, dst->stride, from_y, ready_y);
@@ -779,6 +787,40 @@ static void v0_beam_handle_window_decision(struct v0_beam_state *beam, struct rk
             beam->pacer.need_phase_sync = 0u;
         }
     }
+}
+
+/* PhaseLock acquisition and recovery: show the field that was just scaled to measure its
+ * lead, instead of dropping it and having the viewer scale the same field again. The last
+ * field of an acquisition becomes the front, so racing can start on the next one. */
+static void v0_beam_show_stage(struct v0_beam_state *beam, struct rk_beam_ring *ring,
+                               v0_buf_t *buf, uint32_t slot, uint32_t sgen, int as_front)
+{
+    uint64_t push_us = 0u;
+    uint32_t push_ret = 0u;
+    if (v0_push_stage_ex(buf, as_front, NULL, &push_us, &push_ret) != 0) {
+        v0_return_free_buf(buf);
+        return;   /* the viewer still presents this field */
+    }
+    beam->staged_slot = slot;
+    beam->staged_gen = sgen;
+    beam->last_progress = push_us;
+    __atomic_add_fetch(&ring->shown, 1u, __ATOMIC_RELAXED);
+    if (!as_front) return;
+    beam->front = buf;
+    beam->handover = V0_BEAM_ARMING;
+    beam->arming_started_us = beam->arming_push_us = push_us;
+    beam->arming_push_ret = push_ret;
+    beam->completed_us = push_us;
+    beam->period = beam->clock.period_us;
+    beam->seed = 0;
+}
+
+/* Caller holds state_mu and has the slot pinned, so its generation cannot move. */
+static int v0_beam_field_shown(const struct v0_beam_state *beam, const struct rk_beam_ring *ring,
+                               uint32_t slot)
+{
+    return beam->fixed_height && slot && slot <= RK_BEAM_CANVAS_SLOTS && beam->staged_slot == slot &&
+           __atomic_load_n(&ring->slot_gen[slot - 1u], __ATOMIC_ACQUIRE) == beam->staged_gen;
 }
 
 /* Scale one stripe into `beam->stage` for whole-field presentation (Genlock or Arming handover).
@@ -1076,6 +1118,11 @@ static void v0_beam_update(struct v0_beam_state *beam, struct rk_beam_ring *ring
             rk_beam_pacer_observe_row(&beam->pacer, &beam->clock, has_write ? write_top : top, v0_now_us());
             rk_beam_consume(ring);
             if (end == height) {
+                v0_buf_t *done = NULL;
+                if (beam->fixed_height && beam->next_row == height) {
+                    done = beam->stage;
+                    beam->stage = NULL;
+                }
                 v0_beam_release_stage(beam);
                 if (beam->recovery_fields) {
                     int32_t lead = beam->pacer.cur_min_lead;
@@ -1086,8 +1133,9 @@ static void v0_beam_update(struct v0_beam_state *beam, struct rk_beam_ring *ring
                 }
                 if (v0_finish_field(beam))
                     v0_beam_handle_window_decision(beam, ring, height);
-                if (beam->pacer.phase_aligned && !beam->recovery_fields && !beam->front)
-                    beam->seed = 1;
+                int ready = beam->pacer.phase_aligned && !beam->recovery_fields && !beam->front;
+                if (done) v0_beam_show_stage(beam, ring, done, slot, sgen, ready);
+                if (ready && !beam->front) beam->seed = 1;
             }
             continue;
         }
@@ -1105,11 +1153,16 @@ static void v0_beam_update(struct v0_beam_state *beam, struct rk_beam_ring *ring
             if (!row) {
                 unsigned win_top = has_write ? write_top : top;
                 unsigned win_bot = has_write ? write_bot : bottom;
-                uint64_t target = v0_beam_front_active(beam->front, beam->arming_push_us,
-                                                       beam->arming_push_ret, beam->clock.edge_us)
-                    ? rk_beam_target_window(&beam->clock, now, win_top, win_bot,
-                                            RK_BEAM_ACTIVE_LEAD_US, RK_BEAM_MAX_START_LEAD_US)
-                    : 0u;
+                uint64_t target = rk_beam_target_window(&beam->clock, now, win_top, win_bot,
+                                                        RK_BEAM_ACTIVE_LEAD_US, RK_BEAM_MAX_START_LEAD_US);
+                /* In phase, the VSync that latches the front comes after this stripe, so a front
+                 * pushed at the end of the last field is never active yet here. PhaseLock may
+                 * still write ahead of that VSync: the panel is not reading the front, and the
+                 * stripes stay ahead of the scan that follows. */
+                if (!v0_beam_front_active(beam->front, beam->arming_push_us,
+                                          beam->arming_push_ret, beam->clock.edge_us) &&
+                    !(beam->fixed_height && target >= beam->arming_push_us + V0_BEAM_LATCH_US))
+                    target = 0u;
                 if (target) {
                     v0_beam_release_stage(beam);
                     beam->handover = V0_BEAM_RACING;
