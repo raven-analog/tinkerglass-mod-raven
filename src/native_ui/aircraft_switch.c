@@ -366,7 +366,7 @@ int tg_mod_init(const tg_host *host)
     H = host;
 #ifdef RAVEN_TG_MOD
     char why[200], text[320];
-    const char *blocked = raven_conflict_why(RAVEN_SESSION_LOCK, RAVEN_MODS_DIR, why, sizeof why);
+    const char *blocked = raven_conflict_why(RAVEN_SESSION_LOCK, why, sizeof why);
     if (blocked) {
         raven_block_text(text, sizeof text, blocked, why);
         TG_LOG(H, TG_WARN, "Raven Analog disabled: %s", text);
