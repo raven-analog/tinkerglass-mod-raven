@@ -234,10 +234,14 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef RAVEN_TG_MOD
-    if (!raven_can_launch()) {
+    char why[200], text[320];
+    const char *blocked = raven_launch_block(why, sizeof why);
+    if (blocked) {
+        raven_block_text(text, sizeof text, blocked, why);
+        fprintf(stderr, "Raven Analog unavailable: %s\n", text);
         tg_ui *popup = tg_ui_open_popup("twotoz_analog");
         if (popup) {
-            tg_ui_message(popup, "Raven Analog unavailable", "Stop standalone Raven. Install only one analog mod at a time.");
+            tg_ui_message(popup, "Raven Analog unavailable", text);
             if (tg_ui_present(popup) == 0) tg_ui_key(popup, 5000);
             tg_ui_close(popup);
         }

@@ -333,10 +333,21 @@ static void *worker(void *arg)
                 record_start(H);
                 playback_start(H, g_dir);
 #ifdef RAVEN_TG_MOD
-                if (stock_ui_start(H) != 0) return NULL;
+                if (stock_ui_start(H) != 0) {
+                    NOTE(TG_WARN, "Raven Analog unavailable: stock UI symbols missing");
+                    return NULL;
+                }
                 /* A stale file cannot grant access after the host UI exits. */
-                int ready = open(RAVEN_READY, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-                if (ready >= 0 && flock(ready, LOCK_EX | LOCK_NB) != 0) close(ready);
+                int ready = open(RAVEN_READY, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+                /* Readable by the channel and view programs, which may run as another user. */
+                if (ready >= 0) (void)fchmod(ready, 0644);
+                if (ready < 0) NOTE(TG_WARN, "Raven Analog unavailable: cannot create %s (errno %d)", RAVEN_READY, errno);
+                else if (flock(ready, LOCK_EX | LOCK_NB) != 0) {
+                    NOTE(TG_WARN, "Raven Analog unavailable: cannot lock %s (errno %d)", RAVEN_READY, errno);
+                    close(ready);
+                } else NOTE(TG_INFO, "Raven Analog ready");
+            } else {
+                NOTE(TG_WARN, "Select Aircraft hook not installed: symbols missing");
 #else
                 stock_ui_start(H);
 #endif
@@ -354,8 +365,11 @@ int tg_mod_init(const tg_host *host)
 {
     H = host;
 #ifdef RAVEN_TG_MOD
-    if (raven_conflict()) {
-        TG_LOG(H, TG_WARN, "Raven Analog disabled. Stop standalone Raven and install only one analog mod at a time.");
+    char why[200], text[320];
+    const char *blocked = raven_conflict_why(RAVEN_SESSION_LOCK, RAVEN_MODS_DIR, why, sizeof why);
+    if (blocked) {
+        raven_block_text(text, sizeof text, blocked, why);
+        TG_LOG(H, TG_WARN, "Raven Analog disabled: %s", text);
         return 0;
     }
 #endif
