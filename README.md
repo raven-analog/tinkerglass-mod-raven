@@ -16,7 +16,7 @@ A [release](https://github.com/raven-analog/tinkerglass-mod-raven/releases) prov
 
 ## Source and builds
 
-Raven is developed in [raven-analog/raven](https://github.com/raven-analog/raven). Please submit [issues](https://github.com/raven-analog/raven/issues) and receiver changes there. [SOURCE.json](SOURCE.json) pins the Raven commit used to generate this tree, including the source and build scripts for the two G3 receiver images. The [build instructions](https://github.com/raven-analog/raven/blob/v0.1.9.2/tinkerglass/README.md) describe how to regenerate them.
+Raven is developed in [raven-analog/raven](https://github.com/raven-analog/raven). Please submit [issues](https://github.com/raven-analog/raven/issues) and receiver changes there. [SOURCE.json](SOURCE.json) pins the Raven commit used to generate this tree, including the source and build scripts for the two G3 receiver images. The [build instructions](https://github.com/raven-analog/raven/blob/v0.1.09.2/tinkerglass/README.md) describe how to regenerate them.
 
 To build from this checkout, install Node 24, pnpm 12.23.0 and the Android NDK, set `ANDROID_NDK_HOME`, and run these commands from the parent directory.
 
@@ -32,7 +32,7 @@ The archive is written to `tinkerglass/out/tinkerglass-mod.zip`.
 
 ## Sync and release
 
-- **Sync Raven** checks every hour for a new stable [Raven](https://github.com/raven-analog/raven) release and mirrors it, so all work happens in Raven and this repository only follows. A release without the TinkerGlass export (`host/raven_analog/tg_mod.py`) or older than the current mirror is skipped. Run the workflow manually with a version branch such as `v0.1.9.2` to test a branch.
+- **Sync Raven** checks every hour for a new stable [Raven](https://github.com/raven-analog/raven) release and mirrors it, so all work happens in Raven and this repository only follows. A release without the TinkerGlass export (`host/raven_analog/tg_mod.py`) or older than the current mirror is skipped. Run the workflow manually with a version branch such as `v0.1.09.2` to test a branch.
 - The workflow builds the G3 mod and checks compatibility with the TinkerGlass planner before replacing `src/`, `assets/`, `mod.json`, `SOURCE.json` and `NOTICE`. The workflows and this README stay in this repository.
 - The marketplace version comes from `tinkerglass/MOD_VERSION` in Raven. Bump it in Raven before the next mod release. Only a matching `v<version>` tag pushed here runs the [TinkerGlass release workflow](https://github.com/tinkerglass-org/tinkerglass/blob/fc3614797a3bb6ba793be9da451d31a71dae0663/.github/workflows/mod-release.yml), which signs, publishes and announces the package.
 

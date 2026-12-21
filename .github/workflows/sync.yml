@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "Raven version branch (e.g. v0.1.9.2). Leave empty for the latest stable release."
+        description: "Raven version branch (e.g. v0.1.09.2). Leave empty for the latest stable release."
         type: string
         required: false
 

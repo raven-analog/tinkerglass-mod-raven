@@ -30,7 +30,7 @@ def resolve(current, branch):
     if branch:
         m = VERSION_BRANCH.fullmatch(branch)
         if not m:
-            raise ValueError("Choose a Raven version branch, e.g. v0.1.9.2")
+            raise ValueError("Choose a Raven version branch, e.g. v0.1.09.2")
         commit, version = api("branches/" + branch)["commit"]["sha"], m.group(1)
     else:
         latest = api("releases/latest")
