@@ -466,12 +466,25 @@ static int v0_beam_front_active(const v0_buf_t *front, uint64_t push_us,
     return (ret != push_ret) || (edge_us > push_us);
 }
 
+/* 1 when a buffer pushed after `front` is on screen or about to be. */
+static int v0_beam_front_covered(const v0_buf_t *front)
+{
+    int covered = 0;
+    pthread_mutex_lock(&V0.mu);
+    for (int i = 0; i < V0_BUFS && !covered; i++)
+        covered = V0.buf[i].state == V0_QUEUED && (int32_t)(V0.buf[i].seq - front->seq) > 0;
+    pthread_mutex_unlock(&V0.mu);
+    return covered;
+}
+
+/* push_mu around both the sequence number and the push: seq is the order the panel gets them in. */
 static int v0_push_stage_ex(v0_buf_t *b, int as_front, v0_buf_t *old_front,
                             uint64_t *out_push_us, uint32_t *out_ret)
 {
     if (!b || !V0.active || !V0.disp || !V0H.push_frame) return -1;
     if (V0H.mem_sync && b->fb) V0H.mem_sync(V0_PTR(b->fb, V0_FRM_MEM), 1);
     uint64_t submit = v0_now_us();
+    pthread_mutex_lock(&V0.push_mu);
     pthread_mutex_lock(&V0.mu);
     if (old_front && old_front->state == V0_BEAM_FRONT)
         old_front->state = V0_QUEUED;
@@ -480,7 +493,6 @@ static int v0_push_stage_ex(v0_buf_t *b, int as_front, v0_buf_t *old_front,
     b->submit_us = submit;
     uint32_t ret_before = V0.returned;
     pthread_mutex_unlock(&V0.mu);
-    pthread_mutex_lock(&V0.push_mu);
     int r = V0H.push_frame(V0.disp, V0.plane, b->fb);
     pthread_mutex_unlock(&V0.push_mu);
     if (r != 0) {
@@ -1004,10 +1016,25 @@ static int v0_present_frame(const uint32_t *argb, const struct rk_nv12_pixels *n
     if (!b) return 1; /* plane busy; skip without blocking */
     uint64_t started = measure ? v0_now_us() : 0u;
     uint64_t t0 = v0_now_us();
-    if (nv12) {
+    if (nv12 && height == RK_CANVAS_HEIGHT && v0_src_width != RK_CANVAS_WIDTH) {
+        /* No-signal and scan previews are still 640x360. Never interpret them
+         * using the wide video stride, or change the workers' live tap maps. */
+        struct v0_layers layers = {__atomic_load_n(&v0_osd, __ATOMIC_ACQUIRE), v0_menu_take(), v0_marker_active()};
+        for (unsigned r = 0; r < V0_PANEL_H; ++r) {
+            uint8_t *yrow = b->y + r * b->stride;
+            v0_triple_y(nv12->y + (r / 3u) * RK_CANVAS_WIDTH, yrow);
+            if (v0_active(&layers, r, 0)) v0_blend(&layers, r, 0, yrow);
+            if (!(r & 1u)) {
+                uint8_t *uvrow = b->uv + (r / 2u) * b->stride;
+                v0_triple_uv(nv12->uv + (r / 6u) * RK_CANVAS_WIDTH, uvrow);
+                if (v0_active(&layers, r / 2u, 1)) v0_blend(&layers, r / 2u, 1, uvrow);
+            }
+        }
+        v0_menu_drop();
+    } else if (nv12) {
         height -= 2 * crop;
-        const uint8_t *y = nv12->y + crop * RK_CANVAS_WIDTH;
-        const uint8_t *uv = nv12->uv + (crop / 2) * RK_CANVAS_WIDTH;
+        const uint8_t *y = nv12->y + crop * v0_src_width;
+        const uint8_t *uv = nv12->uv + (crop / 2) * v0_src_width;
         if (bw20) {
             /* Match the fixed JIT filter on startup, zoom and whole fields. */
             v0_bilinear_map_init(&v0_bilinear_filter_g, v0_width);
@@ -1040,13 +1067,13 @@ static int v0_present_frame(const uint32_t *argb, const struct rk_nv12_pixels *n
     v0_t_overlay += t2 - t1;
     v0_t_sync += t3 - t2;
     uint64_t submit = started ? v0_now_us() : 0u;
+    uint64_t t4 = v0_now_us();
+    pthread_mutex_lock(&V0.push_mu);
     pthread_mutex_lock(&V0.mu);
     b->state = beam_front ? V0_BEAM_FRONT : V0_QUEUED;
     b->seq = V0.pushed++;
     b->submit_us = submit;
     pthread_mutex_unlock(&V0.mu);
-    uint64_t t4 = v0_now_us();
-    pthread_mutex_lock(&V0.push_mu);
     int r = V0H.push_frame(V0.disp, V0.plane, b->fb);
     pthread_mutex_unlock(&V0.push_mu);
     v0_t_push += v0_now_us() - t4;

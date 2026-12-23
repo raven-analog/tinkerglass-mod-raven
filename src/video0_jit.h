@@ -59,6 +59,8 @@ struct v0_jit_state {
     const struct rk_nv12_frame *frames;
     struct v0_row_cache scale_cache[2];
     struct v0_bilinear_rows bilin_cache[2];
+    uint8_t bars[2][V0_PANEL_H];   /* rows of front whose side bars stand, at bars_width */
+    unsigned bars_width;
 
     uint32_t cubic_cost_us;
     uint32_t bilin_cost_us;
@@ -179,6 +181,7 @@ static void v0_jit_release_front(struct v0_jit_state *jit)
     if (jit && jit->front) {
         v0_retire_beam_front(jit->front);
         jit->front = NULL;
+        memset(jit->bars, 0, sizeof(jit->bars));
     }
     if (jit) {
         jit->arming_started_us = 0u;
@@ -204,6 +207,8 @@ static void v0_jit_start(struct v0_jit_state *jit, struct rk_jit_ring *ring)
     v0_row_cache_reset(&jit->scale_cache[1]);
     v0_bilinear_rows_reset(&jit->bilin_cache[0]);
     v0_bilinear_rows_reset(&jit->bilin_cache[1]);
+    jit->bilin_cache[0].bars = jit->bars[0];
+    jit->bilin_cache[1].bars = jit->bars[1];
 
     char build[PROP_VALUE_MAX] = {0};
     jit->g3_qualified =
@@ -308,6 +313,14 @@ static int v0_jit_render_band(struct v0_jit_state *jit, struct rk_jit_ring *ring
     if (t0 >= deadline_us || deadline_us - t0 < bound_us) {
         __atomic_store_n(&ring->reader_slot, 0u, __ATOMIC_SEQ_CST);
         return -1; /* still pending, not rendered or stale */
+    }
+    /* This worker is the front's only writer, so bars it wrote stay. Another scaler or width: again. */
+    if (jit->bars_width != v0_width) {
+        jit->bars_width = v0_width;
+        memset(jit->bars, 0, sizeof(jit->bars));
+    } else if (quality != RK_JIT_BILINEAR) {
+        if (bot_y > top_y) memset(jit->bars[0] + top_y, 0, bot_y - top_y);
+        if (bot_uv > top_uv) memset(jit->bars[1] + top_uv, 0, bot_uv - top_uv);
     }
     if (quality == RK_JIT_CAUSAL) {
         v0_scale_nv12_span_causal(px->y, px->uv, height, b->row, b->end,

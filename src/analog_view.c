@@ -220,7 +220,7 @@ static int read_canvas(struct stat *shown)
             int result = -1;
             if (age <= STALE_NS / 1000000u &&
                 latest->hdr.magic == RK_NV12_MAGIC &&
-                latest->hdr.w == WIDTH && rk_canvas_valid_height(latest->hdr.h) &&
+                latest->hdr.w == (latest->hdr.h == HEIGHT ? WIDTH : v0_src_width) && rk_canvas_valid_height(latest->hdr.h) &&
                 (latest->hdr.mode == MODE_ANALOG || latest->hdr.mode == MODE_SCANNING)) {
                 if (latest->hdr.seq != shared_sequence) {
                     shared_sequence = latest->hdr.seq;
@@ -296,6 +296,17 @@ static int receiver_mode(enum demod_choice *choice, int *tune_error)
 }
 
 static char receiver_error[192];
+static int session_sampling;
+static int session_deinterlace, session_quarter;
+
+/* Workers are mutually exclusive. Bind and invalidate history before
+ * starting the selected worker, never during a stripe. */
+static void start_history(struct v0_bilinear_rows *rows)
+{
+    static struct v0_history hist;
+    hist.width = 0;
+    rows->history = session_deinterlace ? &hist : NULL;
+}
 
 static int request_receiver(const char *command)
 {
@@ -433,8 +444,9 @@ static pid_t start_installed_receiver(struct menu_start *start)
         return -1;
     }
     int canvas_fd = open_shared_canvas();
-    char canvas_arg[16], event_arg[16];
+    char canvas_arg[16], event_arg[16], width_arg[16];
     if (canvas_fd >= 0) {
+        snprintf(width_arg, sizeof width_arg, "%u", v0_src_width);
         snprintf(canvas_arg, sizeof(canvas_arg), "%d", canvas_fd);
         snprintf(event_arg, sizeof(event_arg), "%d", canvas_event);
     }
@@ -446,7 +458,10 @@ static pid_t start_installed_receiver(struct menu_start *start)
             close(log);
         if (canvas_fd >= 0 && fcntl(canvas_fd, F_SETFD, 0) == 0 && fcntl(canvas_event, F_SETFD, 0) == 0)
             execl(daemon_path, "rk_analogd", "--ipc", RK_ANALOG_IPC, "--live",
-                  "--canvas-fd", canvas_arg, "--canvas-event", event_arg, (char *)NULL);
+                  "--canvas-fd", canvas_arg, "--canvas-event", event_arg,
+                  "--decode-width", width_arg, "--sampling",
+                  session_sampling == 2 ? "2" : session_sampling == 1 ? "1" : "0",
+                  "--chroma-quarter", session_quarter ? "1" : "0", (char *)NULL);
         execl(daemon_path, "rk_analogd", "--ipc", RK_ANALOG_IPC, "--live", (char *)NULL);
         dprintf(STDERR_FILENO, "exec rk_analogd failed (errno %d)\n", errno);
         _exit(127);
@@ -601,9 +616,9 @@ static const char *waiting_message(int canvas, struct menu_start *start, time_t 
             }
             char tune_cmd[192];
             snprintf(tune_cmd, sizeof tune_cmd,
-                     "set-bw %s\nset-search-hold %d\nset-dc-cal %d\nset-std %s\nset-picture %s\n"
+                     "set-bw %s\nset-usb-blocks %d\nset-search-hold %d\nset-dc-cal %d\nset-std %s\nset-picture %s\n"
                      "set-mode analog band %c ch %d freq %d\n",
-                     rk_rf_bw_name(cfg.rf_bw), cfg.rf_assist ? 1 : 0, cfg.rf_assist ? 1 : 0,
+                     rk_rf_bw_name(cfg.rf_bw), cfg.usb_kib, cfg.rf_assist ? 1 : 0, cfg.rf_assist ? 1 : 0,
                      cfg.std == 2 ? "pal" : (cfg.std == 1 ? "ntsc" : "auto"), rk_picture_name(cfg.picture),
                      RK_BAND_LETTERS[cfg.band], cfg.channel + 1, freq);
             int queued = request_receiver(tune_cmd);
@@ -962,11 +977,33 @@ static void start_jit_mode(struct v0_jit_state *jit)
     if (!V0.active || !shared_canvas) return;
     v0_restore_panel_mode();
     v0_jit_start(jit, &shared_canvas->jit);
+    start_history(&jit->bilin_cache[0]);
     jit->frames = shared_canvas->frames;
     if (canvas_event >= 0 && v0_jit_worker_start(jit, canvas_event, &shared_canvas->jit,
                                                  &shared_canvas->beam, &shared_canvas->front) == 0)
         beam_wake_fd = jit->wake_out_fd;
 }
+
+#if !defined(RK_N3) && !defined(RK_NO_RAVEN_MENU)
+/* Restart from the menu: run this program again, as if Analog was left and opened once more. The view
+ * lock goes along, so DJI's UI stays in analog and no second viewer can come in between. Only
+ * returns on an error. */
+static void restart_view(int lock_fd, int freq)
+{
+    char self[512], lock_arg[16], freq_arg[16];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n <= 0 || (size_t)n == sizeof self - 1) return;
+    self[n] = 0;
+    for (int fd = 3; fd < 1024; fd++)
+        if (fd != lock_fd) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (fcntl(lock_fd, F_SETFD, 0) < 0) return;
+    snprintf(lock_arg, sizeof lock_arg, "%d", lock_fd);
+    snprintf(freq_arg, sizeof freq_arg, "%d", freq);
+    execl(self, self, "--video0", "--lock-fd", lock_arg, freq ? "--freq" : (char *)NULL, freq_arg, (char *)NULL);
+    fprintf(stderr, "restart: exec failed (errno %d)\n", errno);
+    (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
+}
+#endif
 
 static void stop_beam_mode(struct v0_beam_state *beam)
 {
@@ -974,11 +1011,12 @@ static void stop_beam_mode(struct v0_beam_state *beam)
     v0_beam_stop(beam, shared_canvas ? &shared_canvas->beam : NULL);
 }
 
-static void start_beam_mode(struct v0_beam_state *beam, unsigned fixed_height, int mode)
+static void start_beam_mode(struct v0_beam_state *beam, unsigned fixed_height, int mode, int margin_us)
 {
     stop_beam_mode(beam);
     if (mode <= 0 || mode >= 3 || !V0.active || !shared_canvas) return;
-    v0_beam_start_mode(beam, fixed_height, mode, &shared_canvas->beam);
+    v0_beam_start_mode(beam, fixed_height, mode, margin_us, &shared_canvas->beam);
+    start_history(&beam->scale_cache[0]);
     beam->frames = shared_canvas->frames;
     if (canvas_event >= 0 && v0_beam_worker_start(beam, canvas_event,
                                                   &shared_canvas->beam, &shared_canvas->front) == 0)
@@ -1009,6 +1047,11 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
     struct v0_aspect aspect = {0};
     rk_conf_t session;
     (void)rk_conf_load(&session);
+    /* One geometry for this viewer, its daemon and all their workers. */
+    v0_src_width = (unsigned)rk_hires_width(rk_session_width(&session), session.hires_saver);
+    session_quarter = rk_hires_quarter((int)v0_src_width, session.hires_saver);
+    session_deinterlace = session.deinterlace;
+    session_sampling = session.rf_bw ? session.sampling : 0;
     unsigned fixed_height = session.low_latency == RK_LAT_PHASELOCK ? (session.std == 2 ? 288u : 240u) : 0u;
     int use_beam = fixed_height ? RK_LAT_BEAM : session.low_latency;
     struct v0_standard_watch standard = {0};
@@ -1054,7 +1097,13 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
         }
 #endif
         vm_init(&vm, logo);
+#ifndef RK_N3
+        vm.running = session;
+        vm.can_restart = 1;
+#endif
         vm.m.display_mode = session.low_latency;
+        vm.m.lock_ppm = session.lock_ppm;
+        vm.m.margin_us = session.margin_us;
         vm.m.phaselock_hz = fixed_height == 288u ? 50 : fixed_height ? 60 : 0;
         vm_lease_ready(&vm);   /* the lease, once taken, claims the 5D press */
     }
@@ -1093,6 +1142,10 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
 #ifndef RK_NO_RAVEN_MENU
         if (vm.want_exit) {
             fprintf(stderr, "menu: exit to digital\n");
+            break;
+        }
+        if (vm.want_restart) {
+            fprintf(stderr, "menu: restart analog\n");
             break;
         }
         if (housekeep_due || ((beam.worker_up || !beam.target) && vm.dirty)) {
@@ -1155,9 +1208,9 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                     vm.diag.display_ok = 0;
                 } else if (state == RAVEN_ACTIVE) {
                     snprintf(vm.diag.display_info, sizeof vm.diag.display_info,
-                             (use_beam == 1) ? "gen +%.1fms %+.0fppm p%d" : "act +%.1fms %+.0fppm p%d",
+                             (use_beam == 1) ? "gen +%.1fms %+.0fppm p%d x%u" : "act +%.1fms %+.0fppm p%d x%u",
                              (double)beam.pacer.last_third_lead * 1e-3, beam.pll_clock_ppm,
-                             beam.pacer.pll_locked);
+                             beam.pacer.pll_locked, rk_beam_lost_total(&shared_canvas->beam));
                     vm.diag.display_ok = 1;
                 } else {
                     snprintf(vm.diag.display_info, sizeof vm.diag.display_info,
@@ -1207,6 +1260,10 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
         /* Settle menu edits before switching workers. Never restart on loss of lock. */
         unsigned requested = fixed_height;
 #ifndef RK_NO_RAVEN_MENU
+        if (vm.ready) {
+            session.lock_ppm = vm.m.lock_ppm;
+            session.margin_us = vm.m.margin_us;
+        }
         if (vm.ready && !vm.open && session.low_latency != vm.m.display_mode) {
             session.low_latency = rk_latency_normalize(vm.m.display_mode);
             requested = session.low_latency == RK_LAT_PHASELOCK ?
@@ -1232,10 +1289,12 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
             beam_height = 0;
             use_beam = fixed_height ? RK_LAT_BEAM : RK_LAT_JIT;
             if (V0.active && shared_canvas) {
-                if (fixed_height) start_beam_mode(&beam, fixed_height, use_beam);
+                if (fixed_height) start_beam_mode(&beam, fixed_height, use_beam, session.margin_us);
                 else start_jit_mode(&jit);
             }
         }
+        __atomic_store_n(&beam.margin_us, session.margin_us, __ATOMIC_RELAXED);
+        __atomic_store_n(&beam.most_ppm, session.lock_ppm, __ATOMIC_RELAXED);
         if (native_frame) {
             unsigned mode = 2;
 #ifndef RK_NO_RAVEN_MENU
@@ -1247,7 +1306,8 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
             /* Automatic zoom needs a whole-field read. Keep the uncropped
              * 4:3 view in JIT and PhaseLock Auto so letterbox detection cannot switch paths. */
             if (use_beam && !mode) mode = 1;
-            v0_aspect_update(&aspect, mode, native_frame->hdr.freq_mhz, h, native_frame->pixels.y);
+            v0_aspect_update(&aspect, mode, native_frame->hdr.freq_mhz, h, native_frame->pixels.y,
+                             h == HEIGHT ? WIDTH : v0_src_width);
             if (fixed_height && beam.state_mu_init) {
                 pthread_mutex_lock(&beam.state_mu);
                 v0_width = aspect.width;
@@ -1274,7 +1334,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                     else stop_beam_mode(&beam);
                 } else {
                     if (use_beam == 3) start_jit_mode(&jit);
-                    else start_beam_mode(&beam, fixed_height, use_beam);
+                    else start_beam_mode(&beam, fixed_height, use_beam, session.margin_us);
                 }
             }
         }
@@ -1315,7 +1375,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                 }
                 if (use_beam && shared_canvas && (!aspect.crop || fixed_height)) {
                     if (use_beam == 3) start_jit_mode(&jit);
-                    else start_beam_mode(&beam, fixed_height, use_beam);
+                    else start_beam_mode(&beam, fixed_height, use_beam, session.margin_us);
                 }
             }
             struct timespec now = {0};
@@ -1395,7 +1455,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                     rk_canvas_unpin(shared_canvas);
                     struct rk_nv12_frame *newer = rk_canvas_pin(shared_canvas);
                     if (newer && newer->hdr.magic == RK_NV12_MAGIC &&
-                        newer->hdr.w == WIDTH && rk_canvas_valid_height(newer->hdr.h) &&
+                        newer->hdr.w == (newer->hdr.h == HEIGHT ? WIDTH : v0_src_width) && rk_canvas_valid_height(newer->hdr.h) &&
                         newer->hdr.seq != shared_sequence) {
                         shared_sequence = newer->hdr.seq;
                         native_frame = newer;
@@ -1573,7 +1633,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
         if (frame_fd >= 0) {
             int clk_fd = (use_beam == 3)
                 ? (jit.worker_up ? -1 : jit.clock_fd)
-                : (beam.failed ? -1 : beam.clock_fd);
+                : (beam.worker_up || beam.failed ? -1 : beam.clock_fd);   /* the worker reads it */
             struct pollfd pfd[] = {{.fd = frame_fd, .events = POLLIN},
                                   {.fd = clk_fd, .events = POLLIN},
                                   {.fd = VM_KEY_FD(0), .events = POLLIN},
@@ -1602,15 +1662,30 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
     v0_observe_returns(-1, NULL);
     if (return_fd >= 0) close(return_fd);
     if (frame_watch >= 0) close(frame_watch);
-    write_view_status("stopping", "Restoring stock digital receiver...");
+    int restart = 0;
+#if !defined(RK_N3) && !defined(RK_NO_RAVEN_MENU)
+    restart = vm.want_restart;
+#endif
+    write_view_status(restart ? "starting" : "stopping",
+                      restart ? "Restarting analog..." : "Restoring stock digital receiver...");
     v0_close_plane();
     if ((start->owns_receiver || receiver_running(start)) && stop_menu_receiver(start) < 0) {
         fprintf(stderr, "Stock radio recovery failed. See rk_analogd.log.\n");
         if (!*failure) snprintf(failure, sizeof failure, "RX111  Stock radio recovery failed.");
     }
     stock_ui_restore();
-    (void)stop_requested(); /* consume any trailing stop.req before freeing view.lock */
+    int stop = stop_requested(); /* consume any trailing stop.req before freeing view.lock */
     close_shared_canvas();
+#if !defined(RK_N3) && !defined(RK_NO_RAVEN_MENU)
+    if (restart && !stop && !*failure) {
+        /* the tuned channel, also when it is not the saved one */
+        int freq = vm.m.freq >= 5470 && vm.m.freq <= 5969 && vm.m.freq != vm.conf.freq ? vm.m.freq : 0;
+        restart_view(lock_fd, freq);
+        snprintf(failure, sizeof failure, "Analog did not restart. Open it again.");
+    }
+#else
+    (void)stop;
+#endif
     write_view_status(*failure ? "error" : "stopped", failure);
     close(lock_fd);
     if (*failure) show_view_failure(failure);
@@ -1626,6 +1701,7 @@ int main(int argc, char **argv)
     int do_stop = 0;
     int scan_only = 0;
     int start_frequency = 0;
+    int lock_fd = -1;       /* --lock-fd N: restarted from the menu, with the view lock held (restart_view) */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--video0") == 0) prefer_video0 = 1;
         else if (strcmp(argv[i], "--fullscreen") == 0) prefer_video0 = 0;
@@ -1637,6 +1713,11 @@ int main(int argc, char **argv)
             long freq = strtol(argv[i], &end, 10);
             if (*end || freq < 5470 || freq > 5969) return 1;
             start_frequency = (int)freq;
+        }
+        else if (strcmp(argv[i], "--lock-fd") == 0) {
+            if (++i == argc) return 1;
+            lock_fd = atoi(argv[i]);
+            if (lock_fd < 3 || fcntl(lock_fd, F_SETFD, FD_CLOEXEC) < 0) return 1;
         }
     }
 
@@ -1665,7 +1746,8 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_stop_sig);
     signal(SIGINT, on_stop_sig);
 
-    int lock_fd = try_acquire_view_lock();
+    const int restarted = lock_fd >= 0;
+    if (!restarted) lock_fd = try_acquire_view_lock();
     if (lock_fd < 0) {
         if (scan_only) return 1;
         /* If the previous viewer is mid-teardown, wait briefly instead of dropping the start request. */
@@ -1682,7 +1764,7 @@ int main(int argc, char **argv)
     if (lock_fd < 0)
         return 0;   /* a viewer runs already */
 
-    (void)stop_requested(); /* clear any stale stop.req from an earlier stopped session */
+    if (!restarted) (void)stop_requested(); /* clear any stale stop.req from an earlier stopped session */
 
     struct menu_start start = { .scan_only = scan_only, .start_frequency = start_frequency };
 #ifdef RAVEN_TG_MOD

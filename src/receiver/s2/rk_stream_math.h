@@ -16,18 +16,6 @@ static inline uint32_t rk_stream_wraps(uint32_t previous, uint32_t current,
     return extra + crossed_zero;
 }
 
-/* DMA owns the current half until its cursor enters the other half. */
-static inline uint32_t rk_stream_dma_completed(uint32_t backlog, uint32_t writer, uint32_t half)
-{
-    uint32_t pending = writer % half;
-    return backlog > pending ? backlog - pending : 0u;
-}
-
-static inline int rk_stream_dma_overwritten(uint64_t half_first, uint64_t writer, uint32_t ring)
-{
-    return writer >= half_first && writer - half_first >= ring;
-}
-
 /* Level is an eight-bit log-power code. Fractional bits let the slow decay run
  * even when a block is rejected. Brief dips preserve the reference, while a
  * sustained change in RF level eventually brings the fence back into range. */

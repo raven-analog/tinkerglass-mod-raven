@@ -24,7 +24,8 @@
 #define RK_PLL_TRIM_MEM      "/dev/mem"
 #define RK_PLL_TRIM_FIXED    "dji,no-change-rate"
 #define RK_PLL_TRIM_VERSION  32u
-#define RK_PLL_TRIM_MAX_PPM  100.0
+#define RK_PLL_TRIM_BASE_PPM 100.0       /* the PLL must have room for this, or no trim at all */
+#define RK_PLL_TRIM_MAX_PPM  300.0       /* the menu's largest; t->max_ppm is what this PLL has room for */
 #define RK_PLL_TRIM_FRAC_ON  (1u << 27)
 
 struct rk_pll_trim {
@@ -33,6 +34,7 @@ struct rk_pll_trim {
     size_t size;
     double whole;
     double own;
+    double max_ppm;
 };
 
 static inline int rk_pll_read_be_words(const char *path, uint32_t *out, int count)
@@ -53,9 +55,16 @@ static inline int rk_pll_read_be_words(const char *path, uint32_t *out, int coun
 
 static inline double rk_pll_trim_absd(double x) { return x < 0.0 ? -x : x; }
 
+/* Only the fraction is written, so the trim ends where the fraction would leave 0..1. */
+static inline double rk_pll_trim_room(double whole, double own)
+{
+    double room = (own < 1.0 - own ? own : 1.0 - own) / (whole + own) * 1.0e6;
+    return room < RK_PLL_TRIM_MAX_PPM ? room : RK_PLL_TRIM_MAX_PPM;
+}
+
 static inline void rk_pll_trim_set(struct rk_pll_trim *t, double ppm)
 {
-    if (!t || !t->reg || !(rk_pll_trim_absd(ppm) <= RK_PLL_TRIM_MAX_PPM)) return;
+    if (!t || !t->reg || !(rk_pll_trim_absd(ppm) <= t->max_ppm)) return;
     double f = ((t->whole + t->own) * (1.0 + ppm * 1.0e-6) - t->whole) * 16777216.0;
     if (f < 0.0 || f >= 16777215.5) return;
     uint32_t frac = (uint32_t)(f + 0.5);
@@ -96,9 +105,9 @@ static inline int rk_pll_trim_open(struct rk_pll_trim *t)
     uint32_t M = a & 0xfffu, N = (a >> 12) & 0x3fu, P1 = (a >> 18) & 7u, P2 = (a >> 21) & 7u;
     double own = (N && P1 && P2) ? ((double)rate * N * P1 * P2 / (double)tcxo - (double)M) : -1.0;
     double now = (N && P1 && P2) ? ((double)tcxo * ((double)M + (double)f / 16777216.0) / N / P1 / P2) : 0.0;
-    double span = ((double)M + own) * RK_PLL_TRIM_MAX_PPM * 1.0e-6;
+    double span = ((double)M + own) * RK_PLL_TRIM_BASE_PPM * 1.0e-6;
     if (!(a & RK_PLL_TRIM_FRAC_ON) || own < span || own > 1.0 - span ||
-        rk_pll_trim_absd(now / (double)rate - 1.0) > 2.0 * RK_PLL_TRIM_MAX_PPM * 1.0e-6) {
+        rk_pll_trim_absd(now / (double)rate - 1.0) > (RK_PLL_TRIM_MAX_PPM + 100.0) * 1.0e-6) {
         munmap(m, reg[1]);
         return -1;
     }
@@ -107,6 +116,7 @@ static inline int rk_pll_trim_open(struct rk_pll_trim *t)
     t->size = reg[1];
     t->whole = (double)M;
     t->own = own;
+    t->max_ppm = rk_pll_trim_room((double)M, own);
     rk_pll_trim_set(t, 0.0);
     return 0;
 #endif

@@ -339,8 +339,15 @@ void raven_draw_menu(tg_ui *ui, const raven_model *m, int sel)
     hint(ui, MENU_X, y + 24, MENU_W, "OK select   ‹ › change   BACK close");
 }
 
-#define RX_H (132 + (RAVEN_RX_COUNT + 1) * ROW_H + 24 + 80)
-#define DIAG_H (132 + 11 * 64 + 24 + 80)
+#ifdef RK_N3
+#define RX_ROWS (RAVEN_RX_COUNT + 1)   /* the fixed Display row */
+#else
+#define RX_ROWS RAVEN_RX_COUNT
+#endif
+#define RX_H (132 + RX_ROWS * ROW_H + 24 + 80)
+_Static_assert(MENU_Y + RX_H <= TG_UI_H, "the receiver page fits the screen");
+#define DIAG_ROW_H 58
+#define DIAG_H (132 + 12 * DIAG_ROW_H + 24 + 80)
 
 void raven_receiver_rows(int *top, int *bottom)
 {
@@ -380,16 +387,63 @@ void raven_draw_receiver(tg_ui *ui, const raven_model *m, int sel)
     row(ui, MENU_X, y, MENU_W, ROW_H, "Aspect ratio",
         m->aspect == 1 ? "4:3" : m->aspect == 2 ? "16:9" : "Auto",
         ROW_CHOICE, sel == RAVEN_RX_ASPECT, RV_TEXT); y += ROW_H;
+#ifndef RK_N3
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Experimental", NULL, ROW_LINK, sel == RAVEN_RX_EXP, RV_MUTED); y += ROW_H;
+#endif
     row(ui, MENU_X, y, MENU_W, ROW_H, "Diagnostics", NULL, ROW_LINK, sel == RAVEN_RX_DIAG, RV_MUTED); y += ROW_H;
     row(ui, MENU_X, y, MENU_W, ROW_H, "About", NULL, ROW_LINK, sel == RAVEN_RX_ABOUT, RV_MUTED); y += ROW_H;
     hint(ui, MENU_X, y + 24, MENU_W, "‹ › change   OK open   BACK menu");
 }
 
+#ifndef RK_N3
+void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel)
+{
+    card(ui, MENU_X, MENU_Y, MENU_W, 132 + RAVEN_EXP_COUNT * ROW_H + 24 + 80);
+    draw_logo(ui, MENU_X + 40, MENU_Y + 34, 64);
+    text_r(ui, TG_FONT_STRONG, MENU_X + MENU_W - 44, MENU_Y + 66, "Experimental", RV_MUTED);
+    int y = MENU_Y + 132;
+    tg_ui_rect(ui, MENU_X + 32, y - 2, MENU_W - 64, 2, 0, RV_LINE);
+    char ppm[16];
+    snprintf(ppm, sizeof ppm, "%d ppm", m->lock_ppm);
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Sync trim", ppm,          /* PhaseLock only */
+        ROW_CHOICE, sel == RAVEN_EXP_LOCK_PPM, m->display_mode == 4 ? RV_TEXT : RV_MUTED); y += ROW_H;
+    row(ui, MENU_X, y, MENU_W, ROW_H, "USB blocks",
+        m->usb_kib == 4 ? "4 KiB (Fastest)" : m->usb_kib == 8 ? "8 KiB (Lower latency)" : "16 KiB (Standard)",
+        ROW_CHOICE, sel == RAVEN_EXP_USB_KIB, RV_TEXT); y += ROW_H;
+    char margin[24];
+    snprintf(margin, sizeof margin, "%d.%d ms", m->margin_us / 1000, (m->margin_us / 100) % 10);
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Scanout margin", margin,
+        ROW_CHOICE, sel == RAVEN_EXP_MARGIN, m->display_mode == 4 ? RV_TEXT : RV_MUTED); y += ROW_H;
+    const char *sampling = m->sampling == 2 ? "Full  30.72 MS/s" :
+                           m->sampling == 1 ? "High  20.48 MS/s" : "Standard  15.36 MS/s";
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Sampling", sampling,
+        ROW_CHOICE, sel == RAVEN_EXP_SAMPLING, m->rf_bw ? RV_TEXT : RV_MUTED); y += ROW_H;
+    char resolution[32];
+    snprintf(resolution, sizeof resolution, "%d px%s", m->decode_width,
+             m->decode_width == 640 ? " (Standard)" :
+             m->decode_width > 1280 && (m->hires_saver & 1) ? " (runs 1280)" : "");
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Resolution", resolution,
+        ROW_CHOICE, sel == RAVEN_EXP_RESOLUTION, RV_TEXT); y += ROW_H;
+    static const char *const saver[] = {"Off", "Max 1280 px", "1/4 colour", "1280 + 1/4 colour"};
+    row(ui, MENU_X, y, MENU_W, ROW_H, "High-res saver", saver[m->hires_saver & 3],     /* 1280 px and up */
+        ROW_CHOICE, sel == RAVEN_EXP_HIRES, m->decode_width >= 1280 ? RV_TEXT : RV_MUTED); y += ROW_H;
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Deinterlacing", m->deinterlace ? "Adaptive" : "Off",
+        ROW_CHOICE, sel == RAVEN_EXP_DEINTERLACE, RV_TEXT); y += ROW_H;
+    hint(ui, MENU_X, y + 24, MENU_W, sel == RAVEN_EXP_DEINTERLACE ?
+         "Needs a restart of Analog" : sel == RAVEN_EXP_SAMPLING ?
+         (!m->rf_bw ? "High and Full require 20 MHz" : "Needs a restart of Analog") :
+         sel == RAVEN_EXP_HIRES ? (m->decode_width < 1280 ? "For 1280 px and up" : "Needs a restart of Analog") :
+         sel == RAVEN_EXP_RESOLUTION ? "Needs a restart of Analog" : "‹ › change   BACK receiver");
+}
+#endif
+
 /* ---- diagnostics ----------------------------------------------------------------------- */
 static void diag_row(tg_ui *ui, int y, const char *label, const char *value, uint32_t vc)
 {
-    text_c(ui, TG_FONT_BODY, MENU_X + 48, y + 32, label, RV_MUTED);
-    text_r(ui, TG_FONT_BODY, MENU_X + MENU_W - 44, y + 32, value, vc);
+    int space = MENU_W - 116 - tg_ui_text_width(ui, TG_FONT_BODY, label);
+    int font = tg_ui_text_width(ui, TG_FONT_BODY, value) <= space ? TG_FONT_BODY : TG_FONT_SMALL;
+    text_c(ui, TG_FONT_BODY, MENU_X + 48, y + DIAG_ROW_H / 2, label, RV_MUTED);
+    text_r(ui, font, MENU_X + MENU_W - 44, y + DIAG_ROW_H / 2, value, vc);
 }
 
 void raven_draw_diag(tg_ui *ui, const raven_model *m, const raven_diag *d)
@@ -405,20 +459,23 @@ void raven_draw_diag(tg_ui *ui, const raven_model *m, const raven_diag *d)
     } else {
         raven_channel_name(m, m->band, m->ch, name);
         snprintf(v, sizeof v, "%s · %d MHz", name, d->freq);
-        diag_row(ui, y, "Channel", v, RV_TEXT); y += 64;
+        diag_row(ui, y, "Channel", v, RV_TEXT); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%d dBm", d->dbm);
-        diag_row(ui, y, "Signal", v, RV_TEXT); y += 64;
+        diag_row(ui, y, "Signal", v, RV_TEXT); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%s%s", d->link ? "locked" : "no lock",
                  d->link ? (d->std == 2 ? " · PAL" : d->std == 1 ? " · NTSC" : "") : "");
-        diag_row(ui, y, "Video", v, d->link ? RV_LOCK : RV_WARN); y += 64;
+        diag_row(ui, y, "Video", v, d->link ? RV_LOCK : RV_WARN); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%d decoded · %d shown", d->fields, d->shown);
-        diag_row(ui, y, "Fields / s", v, RV_TEXT); y += 64;
+        diag_row(ui, y, "Fields / s", v, RV_TEXT); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%d", d->blocks);
-        diag_row(ui, y, "Radio blocks / s", v, d->blocks >= 440 ? RV_TEXT : RV_WARN); y += 64;
+        diag_row(ui, y, "Radio blocks / s", v, d->blocks >= 440 ? RV_TEXT : RV_WARN); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%+d dB %s", d->gain_db, d->gain_auto ? "auto" : "fixed");
-        diag_row(ui, y, "Gain", v, RV_TEXT); y += 64;
-        snprintf(v, sizeof v, "%s", d->demod);
-        diag_row(ui, y, "Decoder", v, RV_TEXT); y += 64;
+        diag_row(ui, y, "Gain", v, RV_TEXT); y += DIAG_ROW_H;
+        if (d->input_hz)
+            snprintf(v, sizeof v, "%s · %d.%02d MS/s%s", d->demod, d->input_hz / 1000000,
+                     d->input_hz / 10000 % 100, d->fallback ? " (fallback)" : "");
+        else snprintf(v, sizeof v, "%s", d->demod);
+        diag_row(ui, y, "Decoder", v, d->fallback ? RV_WARN : RV_TEXT); y += DIAG_ROW_H;
         /* the picture per worker: st_dec_pct adds them up, so 2 workers read up to 200 % */
         if (d->workers > 0) {
             int n = snprintf(v, sizeof v, "sync %d · picture ", d->demod_pct), full = d->demod_pct >= 95;
@@ -432,13 +489,15 @@ void raven_draw_diag(tg_ui *ui, const raven_model *m, const raven_diag *d)
             snprintf(v, sizeof v, "sync %d %% · picture %d %%", d->demod_pct, d->decode_pct);
             diag_row(ui, y, "CPU", v, RV_TEXT);
         }
-        y += 64;
+        y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%d errors · %d dropped", d->req_err, d->drops + d->shed);
-        diag_row(ui, y, "Stream", v, d->req_err || d->drops ? RV_WARN : RV_TEXT); y += 64;
+        diag_row(ui, y, "Stream", v, d->req_err || d->drops || d->shed ? RV_WARN : RV_TEXT); y += DIAG_ROW_H;
+        snprintf(v, sizeof v, "%d", d->lost_samples);
+        diag_row(ui, y, "Lost samples", v, d->lost_samples ? RV_WARN : RV_TEXT); y += DIAG_ROW_H;
         snprintf(v, sizeof v, "%d:%02d", d->uptime_s / 60, d->uptime_s % 60);
-        diag_row(ui, y, "Receiver up", v, d->s2_usb ? RV_TEXT : RV_WARN); y += 64;
+        diag_row(ui, y, "Receiver up", v, d->s2_usb ? RV_TEXT : RV_WARN); y += DIAG_ROW_H;
         diag_row(ui, y, m->phaselock_hz ? "PhaseLock" : "Display", d->display_info[0] ? d->display_info : "--",
-                 d->display_ok ? RV_LOCK : RV_WARN); y += 64;
+                 d->display_ok ? RV_LOCK : RV_WARN); y += DIAG_ROW_H;
     }
     hint(ui, MENU_X, MENU_Y + DIAG_H - 80, MENU_W, "Updates every second   BACK receiver");
 }
@@ -638,6 +697,21 @@ void raven_draw_leave(tg_ui *ui, int confirm)
     row(ui, x, y + 108 + ROW_H, w, ROW_H, "Exit digital", NULL, ROW_PLAIN, confirm, RV_TEXT);
     hint(ui, x, y + h - 72, w, "OK select   BACK cancel");
 }
+
+#ifndef RK_N3
+void raven_draw_restart(tg_ui *ui, int confirm)
+{
+    const int w = MENU_W, h = 2 * ROW_H + 292;
+    const int x = MENU_X, y = (TG_UI_H - h) / 2;
+    card(ui, x, y, w, h);
+    text_c(ui, TG_FONT_STRONG, x + 48, y + 60, "Analog needs to be restarted.", RV_TEXT);
+    text_c(ui, TG_FONT_STRONG, x + 48, y + 108, "Want to restart?", RV_TEXT);
+    text_c(ui, TG_FONT_SMALL, x + 48, y + 156, "There is no picture until it is back.", RV_MUTED);
+    row(ui, x, y + 204, w, ROW_H, "Later", NULL, ROW_PLAIN, !confirm, RV_TEXT);
+    row(ui, x, y + 204 + ROW_H, w, ROW_H, "Restart", NULL, ROW_PLAIN, confirm, RV_TEXT);
+    hint(ui, x, y + h - 72, w, "OK select   BACK later");
+}
+#endif
 
 void raven_draw_message(tg_ui *ui, const char *title, const char *text)
 {

@@ -13,7 +13,6 @@
 #include <stdint.h>
 
 #define RK_SG_STEP_DB        2           /* RFIC gain table step (dB) */
-#define RK_SG_STEPS          44u         /* gain table entries: 0 = highest gain */
 #define RK_SG_CODES_PER_STEP 5u          /* ~2.0 dB / 0.376 dB/code */
 
 /* Block level codes (16 log2 amplitude on the ring's 16-bit scale, 0.376 dB/code) */

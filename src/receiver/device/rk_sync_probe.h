@@ -12,7 +12,6 @@
 
 #include <stdint.h>
 
-#define RK_SP_RATE     15360000u
 #define RK_SP_DECIM    4u                       /* FM output averaged to 3.84 MS/s */
 #define RK_SP_MAX      (65536u / RK_SP_DECIM)  /* decimated samples kept */
 #define RK_SP_LINE_LO  240                      /* line period at 3.84 MS/s: NTSC 244.0, PAL 245.8 */

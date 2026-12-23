@@ -176,7 +176,7 @@ static void vm_poll_events(struct view_menu *vm, int video_up, unsigned key_mask
                 if (ev[j].type != EV_KEY || ev[j].value == 0) continue;
                 enum vm_key k = vm_map(i, ev[j].code);
                 if (k == VM_NONE) continue;
-                if (ev[j].value != 1 && (k == VM_OK || vm->screen == VM_SCR_LEAVE)) continue;
+                if (ev[j].value != 1 && (k == VM_OK || vm->screen == VM_SCR_LEAVE || vm->screen == VM_SCR_RESTART)) continue;
                 /* DJI's own menu has the buttons while it is busy */
                 if (busy) continue;
                 if (!vm->open && (!video_up || ev[j].value != 1)) continue;   /* open on a press, not a repeat */
@@ -321,7 +321,7 @@ static void vm_bar_rows(int osd_mode, int *top, int *bottom)
 static void vm_screen_rows(int screen, const raven_model *m, int *top, int *bottom, int *draw_top)
 {
     if (screen == VM_SCR_SCAN) { raven_scan_rows(top, bottom); *draw_top = *top + 24; }
-    else if (screen == VM_SCR_RX || screen == VM_SCR_DIAG) { raven_receiver_rows(top, bottom); *draw_top = *top + 24; }
+    else if (screen == VM_SCR_RX || screen == VM_SCR_DIAG || screen == VM_SCR_EXP) { raven_receiver_rows(top, bottom); *draw_top = *top + 24; }
     else if (screen == VM_SCR_ABOUT) { raven_about_rows(top, bottom); *draw_top = *top + 24; }
     else if (screen == VM_SCR_GRID) { raven_grid_rows(m, top, bottom); *draw_top = *top + 24; }
     else { raven_menu_rows(top, bottom); *draw_top = *top + 24; }
@@ -374,7 +374,10 @@ static void *vm_thread(void *arg)
                          sc.locked != prev_sc.locked || sc.std != prev_sc.std || sc.dbm != prev_sc.dbm ||
                          m.std_setting != prev_m.std_setting || m.picture != prev_m.picture ||
                          m.rf_bw != prev_m.rf_bw || m.phaselock_hz != prev_m.phaselock_hz ||
-                         m.aspect != prev_m.aspect || m.display_mode != prev_m.display_mode || m.display_state != prev_m.display_state ||
+                         m.aspect != prev_m.aspect || m.display_mode != prev_m.display_mode || m.lock_ppm != prev_m.lock_ppm || m.usb_kib != prev_m.usb_kib ||
+                         m.decode_width != prev_m.decode_width || m.sampling != prev_m.sampling ||
+                         m.deinterlace != prev_m.deinterlace || m.hires_saver != prev_m.hires_saver ||
+                         m.margin_us != prev_m.margin_us || m.display_state != prev_m.display_state ||
                          m.scan_all != prev_m.scan_all || memcmp(&d, &prev_d, sizeof d) != 0));
 
         uint32_t *px = vm->ui->px;

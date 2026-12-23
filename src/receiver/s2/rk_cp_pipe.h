@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* CP Fusion: the job the CP runs (rk_cp_serve) and the AP's pipeline around it.
  *
- * One mailbox slot (struct rk_cp_job) and two output slots of QUAD_BLOCK combined words. The AP
- * hands chunk i to the CP and, while the CP combines it into one output slot, takes the phase of
- * chunk i-1 from the other; the last chunk of a block is drained before the block is sent. The CP
- * combines the chunks in order with one quad_state, so the FM equals quad8_ring over the same
- * chunks (host-tested: host/tests/test_raven_suite.py, test_cp_pipe_matches_quad8_ring).
+ * A queue of RK_CP_SLOTS jobs (struct rk_cp_job), each with its output slot of QUAD_BLOCK combined
+ * words. The AP hands chunk i to the CP and, while the CP combines it into one output slot, takes
+ * the phase of chunk i-1 from another; a block's last chunk is drained before the block is sent.
+ * At High and Full the AP first hands over chunks of the next block (rk_cp_submit), so the CP
+ * works on while the AP finishes and sends this one. The CP combines the chunks in order with one
+ * quad_state, so the FM equals quad8_ring over the same chunks (host-tested: host/tests/test_raven_suite.py, test_cp_pipe_matches_quad8_ring).
  *
  * Platform hooks for the AP part (the hook defines them; the host test defines its own):
  *   RK_CP_JOB          struct rk_cp_job *          the mailbox
- *   RK_CP_OUT          uintptr_t                   output slot 0 (slot 1 follows it)
+ *   RK_CP_OUT          uintptr_t                   output slot 0 (the others follow it)
  *   RK_CP_INV(a, n)    drop cached lines over [a, a + n) (the CP wrote there)
  *   RK_CP_CLEAN(a, n)  write cached lines over [a, a + n) back (the CP must see them)
  *   RK_CP_TICK()       a millisecond tick
@@ -27,11 +28,14 @@ enum { RK_CP_SLOT_BYTES = QUAD_BLOCK * 4u };
 #ifndef RK_CP_JOB
 #define RK_CP_JOB ((struct rk_cp_job *)(uintptr_t)RK_CP_MAILBOX)
 #endif
+#ifndef RK_CP_QUEUE
+#define RK_CP_QUEUE ((struct rk_cp_job *)(uintptr_t)(RK_CP_MAILBOX + RK_CP_QUEUE_OFFSET))
+#endif
 #ifndef RK_CP_OUT
 #define RK_CP_OUT ((uintptr_t)RK_CP_OUTPUT)
 #endif
 
-/* CP: run the job in the mailbox. Ring addresses outside [ring_lo, ring_hi) are refused.
+/* CP: run one job of the queue. Ring addresses outside [ring_lo, ring_hi) are refused.
  * RK_CP_SERVE_INV(a, n): drop the CP's cached copy of the job's input first (rk_cp_fusion.c). */
 #ifndef RK_CP_SERVE_INV
 #define RK_CP_SERVE_INV(a, n) ((void)0)
@@ -39,13 +43,14 @@ enum { RK_CP_SLOT_BYTES = QUAD_BLOCK * 4u };
 static inline void rk_cp_serve(struct rk_cp_job *job, struct quad_state *fusion,
                                uintptr_t ring_lo, uintptr_t ring_hi)
 {
-    unsigned pos = job->position, count = job->count, stride = job->stride;
+    unsigned pos = job->position, count = job->count;
+    unsigned stride = job->stride & ~(unsigned)QUAD_HOLD, hold = job->stride & QUAD_HOLD;
     uintptr_t ring = job->ring;
     uint32_t ring_n = job->ring_n, slot = job->out_slot;
-    unsigned valid = (stride == 2u || stride == 4u) && count && count <= QUAD_BLOCK &&
+    unsigned valid = (stride == 2u || stride == 3u || stride == 4u) && count && count <= QUAD_BLOCK &&
                      count <= ring_n && pos < ring_n && !((pos | count | ring_n) & 3u) &&
                      ring >= ring_lo && ring < ring_hi &&
-                     ring_n <= (ring_hi - ring) / (stride * 4u) && slot < 2u;
+                     ring_n <= (ring_hi - ring) / (stride * 4u) && slot < RK_CP_SLOTS;
     job->error = !valid;
     if (!valid)
         return;
@@ -56,11 +61,11 @@ static inline void rk_cp_serve(struct rk_cp_job *job, struct quad_state *fusion,
             RK_CP_SERVE_INV(ring, (count - first) * stride * 4u);
     }
     if (job->reset) {
-        fusion->previous = 0;
+        fusion->previous = fusion->held = 0;
         for (unsigned a = 0; a < 4; ++a) fusion->weights[a] = fusion->noise[a] = 0;
     }
     job->power = quad8_iq_ring(fusion, (const uint32_t *)ring, ring_n, &pos,
-                               (uint32_t *)(RK_CP_OUT + slot * RK_CP_SLOT_BYTES), count, stride);
+                               (uint32_t *)(RK_CP_OUT + slot * RK_CP_SLOT_BYTES), count, stride | hold);
     job->position = pos;
 }
 
@@ -85,8 +90,8 @@ extern const uint8_t quad_angle[];
 #define RK_CP_JOB_LEN ((uint32_t)sizeof(struct rk_cp_job))
 
 static struct {
-    uint8_t *fm;          /* the pending chunk's FM destination; count 0: nothing pending */
-    uint32_t count, slot, request;
+    struct { uint8_t *fm; uint32_t count, slot, request; } job[RK_CP_SLOTS];   /* FM destination, samples */
+    uint32_t head, pending;   /* handed over, phase not taken yet: job[head] is the oldest */
     uint32_t next_slot, previous, reset;
 #if RK_SMARTDEMOD_MODE
     struct rk_smartdemod_state sd;
@@ -96,7 +101,7 @@ static struct {
 /* A new stream: nothing pending, fusion and phase start over. */
 static inline void rk_cp_begin(void)
 {
-    g_cp.count = 0;
+    g_cp.head = g_cp.pending = 0;
     g_cp.next_slot = 0;
     g_cp.previous = 0;
     g_cp.reset = 1;
@@ -105,15 +110,16 @@ static inline void rk_cp_begin(void)
 #endif
 }
 
-/* Wait until the CP has answered `request` (a job is ~70 us at 10 MHz; give up after 100 ms).
- * The mailbox is invalidated on the way, so the fields the CP wrote can be read after it. */
-static inline int rk_cp_wait(struct rk_cp_job *job, uint32_t request)
+/* Wait until the CP has finished job `request` (~70 us at 10 MHz; give up after 100 ms).
+ * The mailbox and the job's entry are invalidated on the way, so what the CP wrote can be read. */
+static inline int rk_cp_wait(struct rk_cp_job *box, uint32_t request)
 {
     uint32_t t0 = RK_CP_TICK(), c0 = RK_CP_CYCLES();
     RK_CP_SPIN_DECL;
     for (;;) {
         RK_CP_INV(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);
-        if (__atomic_load_n(&job->done, __ATOMIC_ACQUIRE) == request) {
+        if ((int32_t)(__atomic_load_n(&box->done, __ATOMIC_ACQUIRE) - request) >= 0) {
+            RK_CP_INV((uintptr_t)&RK_CP_QUEUE[request % RK_CP_SLOTS], RK_CP_JOB_LEN);
             RK_CP_NOTE_WAIT(RK_CP_CYCLES() - c0);
             return 1;
         }
@@ -123,19 +129,18 @@ static inline int rk_cp_wait(struct rk_cp_job *job, uint32_t request)
     }
 }
 
-/* The pending chunk's phase, from its output slot into its FM destination. */
-static inline void rk_cp_phase(void)
+/* A chunk's phase, from its output slot into its FM destination. */
+static inline void rk_cp_phase(uint8_t *fm, uint32_t count, uint32_t slot)
 {
     uint32_t c0 = RK_CP_CYCLES();
-    uintptr_t out = RK_CP_OUT + g_cp.slot * RK_CP_SLOT_BYTES;
-    RK_CP_INV(out, g_cp.count * 4u);
+    uintptr_t out = RK_CP_OUT + slot * RK_CP_SLOT_BYTES;
+    RK_CP_INV(out, count * 4u);
 #if RK_SMARTDEMOD_MODE
-    rk_smartdemod_run((const uint32_t *)out, g_cp.fm, g_cp.count, &g_cp.sd, quad_angle, RK_SMARTDEMOD_MODE);
+    rk_smartdemod_run((const uint32_t *)out, fm, count, &g_cp.sd, quad_angle, RK_SMARTDEMOD_MODE);
     g_cp.previous = g_cp.sd.previous;
 #else
-    quad_iq16_phase((const uint32_t *)out, g_cp.fm, g_cp.count, &g_cp.previous);
+    quad_iq16_phase((const uint32_t *)out, fm, count, &g_cp.previous);
 #endif
-    g_cp.count = 0;
     RK_CP_NOTE(RK_CP_D_AP_PHASE_LAST, RK_CP_D_AP_PHASE_MAX, RK_CP_CYCLES() - c0);
 }
 
@@ -147,84 +152,86 @@ static inline uint64_t rk_cp_power(const struct rk_cp_job *job)
     return job->power >> 8;
 }
 
-/* Hand `count` samples at *position to the CP, and take the phase of the chunk before while it
- * works. The FM for this chunk is written later (the next push or rk_cp_drain). *position moves
- * on by count; the pending chunk's power is added to *power. 0: the CP failed or did not answer. */
-static inline int rk_cp_push(uint32_t ring, unsigned ring_n, unsigned *position, unsigned count,
-                             unsigned stride, uint8_t *fm, uint64_t *power)
+/* Hand `count` samples at *position to the CP; needs a free slot (g_cp.pending < RK_CP_SLOTS).
+ * stride: words a record, with QUAD_HOLD at Full. The FM for this chunk is written when its phase
+ * is taken (the next pushes or rk_cp_drain). *position moves on by count. 0: the CP is not there. */
+static inline int rk_cp_submit(uint32_t ring, unsigned ring_n, unsigned *position, unsigned count,
+                               unsigned stride, uint8_t *fm)
 {
-    struct rk_cp_job *job = RK_CP_JOB;
-    {
-        static uint32_t last;
-        uint32_t now = RK_CP_CYCLES();
-        if (last && !g_cp.reset) RK_CP_NOTE(RK_CP_D_AP_GAP_LAST, RK_CP_D_AP_GAP_MAX, now - last);
-        last = now;
-    }
+    struct rk_cp_job *box = RK_CP_JOB;
     RK_CP_INV(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);
-    if (__atomic_load_n(&job->ready, __ATOMIC_ACQUIRE) != RK_CP_READY) {
+    if (__atomic_load_n(&box->ready, __ATOMIC_ACQUIRE) != RK_CP_READY) {
         RK_CP_COUNT(RK_CP_D_NOT_READY);
         return 0;
     }
-    /* the CP is free once it has answered the last request (ours, or one left by a stop) */
-    if (!rk_cp_wait(job, job->request)) {
+    /* a new stream: jobs left by a stop still use the slots */
+    if (g_cp.reset && !rk_cp_wait(box, box->request)) {
         RK_CP_COUNT(RK_CP_D_PUSH_TIMEOUT);
         return 0;
     }
-    if (g_cp.count) {
-        if (job->error) {
-            RK_CP_COUNT(RK_CP_D_JOB_ERROR);
-            return 0;
-        }
-        *power += rk_cp_power(job);   /* before the next job overwrites it */
-    }
-    uint32_t slot = g_cp.next_slot;
+    uint32_t slot = g_cp.next_slot, request = box->request + 1u;
+    struct rk_cp_job *job = &RK_CP_QUEUE[request % RK_CP_SLOTS];
     job->ring = ring; job->ring_n = ring_n; job->position = *position;
     job->count = count; job->stride = stride; job->reset = g_cp.reset;
-    job->out_slot = slot; job->active = 1;
-    uint32_t request = job->request + 1u;
-    __atomic_store_n(&job->request, request, __ATOMIC_RELEASE);
-    RK_CP_CLEAN(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);   /* the job reaches RAM before the CP looks */
+    job->out_slot = slot;
+    RK_CP_CLEAN((uintptr_t)job, RK_CP_JOB_LEN);   /* the job reaches RAM before the CP looks */
+    box->active = 1;
+    __atomic_store_n(&box->request, request, __ATOMIC_RELEASE);
+    RK_CP_CLEAN(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);
+    uint32_t at = (g_cp.head + g_cp.pending++) % RK_CP_SLOTS;
+    g_cp.job[at].fm = fm; g_cp.job[at].count = count;
+    g_cp.job[at].slot = slot; g_cp.job[at].request = request;
     g_cp.reset = 0;
-    g_cp.next_slot = slot ^ 1u;
-    if (g_cp.count)
-        rk_cp_phase();                            /* the chunk before, while the CP works */
-    g_cp.fm = fm;
-    g_cp.count = count;
-    g_cp.slot = slot;
-    g_cp.request = request;
+    g_cp.next_slot = (slot + 1u) % RK_CP_SLOTS;
     RK_CP_COUNT(RK_CP_D_JOBS);
     unsigned next = *position + count;            /* as quad8_iq_ring moves it */
     *position = next >= ring_n ? next - ring_n : next;
     return 1;
 }
 
-/* Finish the pending chunk (its FM and power) before its block is sent. */
-static inline int rk_cp_drain(uint64_t *power)
+/* Finish the `jobs` oldest chunks: their FM, and their power added to *power. 0: the CP failed. */
+static inline int rk_cp_drain(uint32_t jobs, uint64_t *power)
 {
-    if (!g_cp.count)
-        return 1;
-    struct rk_cp_job *job = RK_CP_JOB;
-    if (!rk_cp_wait(job, g_cp.request)) {
-        RK_CP_COUNT(RK_CP_D_DRAIN_TIMEOUT);
-        return 0;
+    for (; jobs; --jobs) {
+        uint32_t at = g_cp.head, request = g_cp.job[at].request;
+        if (!rk_cp_wait(RK_CP_JOB, request)) {
+            RK_CP_COUNT(RK_CP_D_DRAIN_TIMEOUT);
+            return 0;
+        }
+        const struct rk_cp_job *job = &RK_CP_QUEUE[request % RK_CP_SLOTS];
+        if (job->error) {
+            RK_CP_COUNT(RK_CP_D_JOB_ERROR);
+            return 0;
+        }
+        *power += rk_cp_power(job);
+        rk_cp_phase(g_cp.job[at].fm, g_cp.job[at].count, g_cp.job[at].slot);
+        g_cp.head = (at + 1u) % RK_CP_SLOTS;
+        --g_cp.pending;
     }
-    if (job->error) {
-        RK_CP_COUNT(RK_CP_D_JOB_ERROR);
-        return 0;
-    }
-    *power += rk_cp_power(job);
-    rk_cp_phase();
     return 1;
 }
 
-/* Stream ends: the CP may sleep; a job still running finishes on its own (the next push waits). */
+/* A chunk to the CP and, while it works, the phase of the oldest one before. */
+static inline int rk_cp_push(uint32_t ring, unsigned ring_n, unsigned *position, unsigned count,
+                             unsigned stride, uint8_t *fm, uint64_t *power)
+{
+    static uint32_t last;
+    uint32_t now = RK_CP_CYCLES();
+    if (last && !g_cp.reset) RK_CP_NOTE(RK_CP_D_AP_GAP_LAST, RK_CP_D_AP_GAP_MAX, now - last);
+    last = now;
+    if (g_cp.pending == RK_CP_SLOTS && !rk_cp_drain(1u, power)) return 0;
+    if (!rk_cp_submit(ring, ring_n, position, count, stride, fm)) return 0;
+    return g_cp.pending < 2u || rk_cp_drain(1u, power);
+}
+
+/* Stream ends: the CP may sleep; jobs still queued finish on their own (the next stream waits). */
 static inline void rk_cp_stop(void)
 {
     struct rk_cp_job *job = RK_CP_JOB;
     RK_CP_INV(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);
     __atomic_store_n(&job->active, 0u, __ATOMIC_RELEASE);
     RK_CP_CLEAN(RK_CP_JOB_ADDR, RK_CP_JOB_LEN);
-    g_cp.count = 0;
+    g_cp.pending = 0;
 }
 #endif /* RK_CP_SERVE_ONLY */
 #endif

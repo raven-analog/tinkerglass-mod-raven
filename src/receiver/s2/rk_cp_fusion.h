@@ -43,8 +43,15 @@ struct rk_cp_job {
     uint32_t stride;
     uint32_t reset;
     uint32_t active;
-    uint32_t out_slot;    /* output slot 0/1: RK_CP_OUTPUT + slot * QUAD_BLOCK * 4 */
+    uint32_t out_slot;    /* output slot: RK_CP_OUTPUT + slot * QUAD_BLOCK * 4 */
     uint64_t power;
 };
 _Static_assert(sizeof(struct rk_cp_job) == 56, "CP mailbox ABI");
+
+/* The mailbox itself only carries ready, request, done and active. Job number r (request counts
+ * them) is described by entry r % RK_CP_SLOTS of a queue later in the same page, so the AP can
+ * hand over several jobs and the CP goes from one to the next on its own. */
+enum { RK_CP_SLOTS = 8, RK_CP_QUEUE_OFFSET = 0x200 };
+_Static_assert(RK_CP_QUEUE_OFFSET >= RK_CP_MPU_DUMP - RK_CP_MAILBOX + RK_CP_MPU_DUMP_WORDS * 4u &&
+               RK_CP_QUEUE_OFFSET + RK_CP_SLOTS * sizeof(struct rk_cp_job) <= 0x1000u, "CP queue in its page");
 #endif

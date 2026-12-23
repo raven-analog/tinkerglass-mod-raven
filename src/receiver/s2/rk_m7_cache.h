@@ -119,14 +119,14 @@ static void rk_cache_regions(int on)
     REG32(RK_MPU_RBAR) = 0x73200000u | 0x10u | 13u;
     REG32(RK_MPU_RASR) = on ? 0x130b8729u : 0u;
 #ifdef RK_CP_FUSION
-    /* The CP's two output slots (0x611f0000, 2 x 4 KiB). Stock region 4 maps 0x61000000 normal
+    /* The CP's output slots (0x611f0000, 8 x 4 KiB). Stock region 4 maps 0x61000000 normal
      * non-cacheable on the AP (read with cp-status on actual Raven hardware, 2026-12-12; regions
      * 14 and 15 free), so the phase step read each sample over the bus: ~49 cycles a sample,
      * 50k for 1024 against a ~40k budget. Write-through, not shareable: cached; rk_cp_phase
      * drops the slot's lines before reading (RK_CP_INV). The mailbox above stays uncached. */
     REG32(RK_MPU_RNR)  = 14u;
     REG32(RK_MPU_RBAR) = 0x611f0000u | 0x10u | 14u;
-    REG32(RK_MPU_RASR) = on ? 0x13020019u : 0u;   /* XN, RW, TEX 0 C 1 B 0, 8 KiB */
+    REG32(RK_MPU_RASR) = on ? 0x1302001du : 0u;   /* XN, RW, TEX 0 C 1 B 0, 32 KiB */
 #endif
     REG32(RK_MPU_RNR)  = 12u;
     DSB_ISB();

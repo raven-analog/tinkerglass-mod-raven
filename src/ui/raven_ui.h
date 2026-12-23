@@ -64,6 +64,12 @@ typedef struct {
     int fusion_w[4];                          /* smoothed fusion weights 0..255 in fixed chain order */
     /* settings (analog.conf) */
     int aspect, topbar, scan_all, std_setting; /* std_setting 0 auto */
+    int usb_kib;                               /* USB block size, 16, 8 or 4 KiB (experimental) */
+    int sampling, deinterlace;
+    int decode_width;                          /* saved horizontal samples per active line */
+    int hires_saver;                           /* bit 0: decode at 1280 at most, bit 1: a quarter of the colour columns */
+    int margin_us;                             /* PhaseLock scanout target */
+    int lock_ppm;                              /* PhaseLock's largest clock trim (experimental) */
     int display_mode, display_state, phaselock_hz;                     /* saved display mode and live status */
     int picture;                               /* 0 auto, 1 sharp, 2 rescue */
     int rf_bw;                                 /* 0: 10 MHz, 1: 20 MHz */
@@ -85,6 +91,7 @@ typedef struct {
 typedef struct {
     int valid;
     int freq, dbm, link, fields, shown, blocks, gain_db, gain_auto, demod_pct, decode_pct;
+    int input_hz, fallback, lost_samples;
     int req_err, drops, shed, uptime_s, std, s2_usb;
     char demod[16];
     int workers, worker_pct[4];                     /* per decode worker, 100 = one core full */
@@ -103,8 +110,12 @@ enum raven_rx_row {
     RAVEN_RX_DISPLAY,
 #endif
     RAVEN_RX_ASPECT,
+#ifndef RK_N3
+    RAVEN_RX_EXP,
+#endif
     RAVEN_RX_DIAG, RAVEN_RX_ABOUT, RAVEN_RX_COUNT
 };
+enum raven_exp_row { RAVEN_EXP_LOCK_PPM, RAVEN_EXP_USB_KIB, RAVEN_EXP_MARGIN, RAVEN_EXP_SAMPLING, RAVEN_EXP_RESOLUTION, RAVEN_EXP_HIRES, RAVEN_EXP_DEINTERLACE, RAVEN_EXP_COUNT };   /* G3 */
 
 /* Load mod/assets/raven_logo.rgba (NC01). 0 ok; without it the header draws the name as text. */
 int raven_logo_load(const char *path);
@@ -135,6 +146,7 @@ void raven_scan_rows(int *top, int *bottom);
 void raven_grid_rows(const raven_model *m, int *top, int *bottom);
 void raven_draw_receiver(tg_ui *ui, const raven_model *m, int sel);
 void raven_receiver_rows(int *top, int *bottom);
+void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel);   /* within the receiver rows */
 void raven_draw_diag(tg_ui *ui, const raven_model *m, const raven_diag *d);
 void raven_draw_about(tg_ui *ui, const char *version);
 void raven_about_rows(int *top, int *bottom);
@@ -142,6 +154,7 @@ void raven_draw_grid(tg_ui *ui, const raven_model *m, int cur_band, int cur_ch);
 void raven_draw_scan(tg_ui *ui, const raven_model *m, int sel);
 void raven_draw_toast(tg_ui *ui, const raven_model *m);   /* "R4 · 5769 MHz" after a channel change */
 void raven_draw_novideo(tg_ui *ui, const raven_model *m);
+void raven_draw_restart(tg_ui *ui, int confirm);                        /* "Restart analog?" confirm (G3) */
 void raven_draw_leave(tg_ui *ui, int confirm);                          /* "Leave analog?" confirm */
 /* A status or error card in the RAVEN look (logo, title, one line), on a cleared canvas: what
  * the view and the channel list show while starting, stopping or after a failure. */

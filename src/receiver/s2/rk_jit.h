@@ -21,7 +21,6 @@
 #define RK_JIT_MASK_WORDS            ((RK_JIT_MAX_BANDS + 31u) / 32u)
 #define RK_JIT_SPAN_ROWS_MIN        2u
 #define RK_JIT_SPAN_ROWS_DEF        2u
-#define RK_JIT_SPAN_ROWS_MAX        8u
 
 #define RK_JIT_STOCK_PERIOD_MIN_US  8500u  /* G3 stock ~100 Hz bounds (approx 10,000 us) */
 #define RK_JIT_STOCK_PERIOD_MAX_US  11500u
@@ -120,13 +119,6 @@ static inline void rk_jit_cost_sample(uint32_t *peak_us, uint32_t *ema_us,
         else *peak_us -= (*peak_us - sample + 63u) / 64u;
     }
     if (ema_us) *ema_us = (*ema_us * 7u + sample) / 8u;
-}
-
-static inline uint32_t rk_jit_clamp_span_rows(uint32_t rows)
-{
-    if (rows <= 2u) return 2u;
-    if (rows <= 4u) return 4u;
-    return 8u;
 }
 
 static inline int rk_jit_clock_is_stock_100hz(const struct rk_beam_clock *clock)
@@ -336,29 +328,6 @@ static inline int rk_jit_safe_opportunity_tiers(const struct rk_beam_clock *cloc
     return 0;
 }
 
-/* Two-tier reference interface retained for simulations and older callers. */
-static inline int rk_jit_safe_opportunity(const struct rk_beam_clock *clock, uint64_t now_us,
-                                          unsigned write_top, unsigned write_bot,
-                                          uint32_t cubic_cost_us, uint32_t bilin_cost_us,
-                                          uint32_t jitter_guard_us, struct rk_jit_opportunity *out)
-{
-    return rk_jit_safe_opportunity_tiers(clock, now_us, write_top, write_bot,
-        cubic_cost_us, bilin_cost_us, UINT32_MAX, 0, jitter_guard_us, out);
-}
-
-/* Adaptive micro-stripe selector evaluating 2 / 4 / 8 source row granularity against
- * measured per-span scale/flush + wakeup cost relative to stock ~100 Hz period. */
-static inline uint32_t rk_jit_adaptive_span_rows(uint32_t scaler_ema_us, uint32_t jitter_ema_us,
-                                                 uint32_t period_us)
-{
-    if (!period_us) period_us = 10000u;
-    if (scaler_ema_us > 450u || jitter_ema_us > 650u)
-        return 8u;
-    if (scaler_ema_us <= 140u && jitter_ema_us <= 320u && period_us >= 9500u)
-        return 2u;
-    return 4u;
-}
-
 static inline void rk_jit_hist_record(struct rk_jit_ring *ring, uint32_t age_us)
 {
     if (!ring) return;
@@ -480,33 +449,6 @@ static inline int rk_jit_pick_next_pending_tiers(const struct rk_jit_band *bands
         *out_wait_us = min_wait;
     }
     return best_idx;
-}
-
-static inline int rk_jit_pick_next_pending(const struct rk_jit_band *bands,
-                                        const uint32_t *rendered_gen, const uint32_t *pending,
-                                        unsigned num_bands, unsigned src_height,
-                                        const struct rk_beam_clock *clock, uint64_t now_us,
-                                        uint32_t cubic_cost_us, uint32_t bilin_cost_us,
-                                        uint32_t jitter_guard_us, int coherence_enable,
-                                        struct rk_jit_opportunity *out_opp, uint32_t *out_wait_us)
-{
-    return rk_jit_pick_next_pending_tiers(bands, rendered_gen, pending, num_bands, src_height,
-        clock, now_us, cubic_cost_us, bilin_cost_us, UINT32_MAX, jitter_guard_us,
-        coherence_enable, out_opp, out_wait_us);
-}
-
-/* Reference / simulations may still enumerate the whole table. */
-static inline int rk_jit_pick_next_band(const struct rk_jit_band *bands,
-                                        const uint32_t *rendered_gen,
-                                        unsigned num_bands, unsigned src_height,
-                                        const struct rk_beam_clock *clock, uint64_t now_us,
-                                        uint32_t cubic_cost_us, uint32_t bilin_cost_us,
-                                        uint32_t jitter_guard_us, int coherence_enable,
-                                        struct rk_jit_opportunity *out_opp, uint32_t *out_wait_us)
-{
-    return rk_jit_pick_next_pending(bands, rendered_gen, NULL, num_bands, src_height, clock, now_us,
-                                    cubic_cost_us, bilin_cost_us, jitter_guard_us, coherence_enable,
-                                    out_opp, out_wait_us);
 }
 
 #endif

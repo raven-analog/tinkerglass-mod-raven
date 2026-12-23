@@ -17,6 +17,12 @@
 extern "C" {
 #endif
 
+/* Set once after installing the NV12 target, before starting the workers.
+ * Returns the active stride in bytes (one luma byte per pixel). */
+unsigned rk_cvbs_set_width(unsigned width);
+/* From 1280 pixels: filter the colour once per four pixels instead of two. Before the first feed. */
+void rk_cvbs_set_chroma_quarter(int on);
+
 /* ---- The hook's CMD_IQ_STREAM_BLK stream ----
  * fmt 5 (FM_S8): one byte per sample, the signed FM discriminator output of the M7, 127 codes per
  * pi radians. It is the only stream format the decoder takes. */
@@ -79,8 +85,8 @@ struct rk_cvbs_line {
 };
 void rk_cvbs_set_line_sink(void (*sink)(const struct rk_cvbs_line *l));
 /* Phase B: native NV12 output. With a target set, the decoder asks target(l, &y, &uv) for each
- * line's destination on the thread that decodes it (before the sink): y is the 640-byte luma row,
- * uv the 640-byte interleaved Cb/Cr row (row / 2) of the same NV12 field. It writes them directly
+ * line's destination on the thread that decodes it (before the sink): y is the active-width luma row,
+ * uv the equally wide interleaved Cb/Cr row (row / 2) of the same NV12 field. It writes them directly
  * (BT.709 limited range, chroma = rounded mean of the pixel pair and of the field's even/odd row
  * pair; a row whose partner is missing writes its own chroma alone) and never writes fb. Return
  * 0 for no destination: the line's burst is still measured, its pixels are skipped. 0 = off

@@ -9,7 +9,7 @@ struct v0_aspect {
 
 /* A 16:9 picture letterboxed into 4:3 has one eighth black at each end.
  * Probe both sides of both boundaries. Darkness alone is inconclusive. */
-static inline int v0_letterbox(const uint8_t *y, unsigned h)
+static inline int v0_letterbox(const uint8_t *y, unsigned h, unsigned stride)
 {
     unsigned black[2] = {0}, lit[2] = {0};
     for (unsigned side = 0; side < 2; ++side) {
@@ -17,7 +17,7 @@ static inline int v0_letterbox(const uint8_t *y, unsigned h)
             unsigned row = h * (5 + 2 * band) / 64;
             if (side) row = h - 1 - row;
             for (unsigned x = 30; x < 640; x += 20) {
-                unsigned v = y[row * 640 + x];
+                unsigned v = y[row * stride + x * stride / 640u];
                 if (band < 2) black[side] += v <= 32;
                 else lit[side] += v >= 48;
             }
@@ -28,12 +28,12 @@ static inline int v0_letterbox(const uint8_t *y, unsigned h)
 }
 
 static inline void v0_aspect_update(struct v0_aspect *s, unsigned mode, unsigned freq,
-                                    unsigned h, const uint8_t *y)
+                                    unsigned h, const uint8_t *y, unsigned stride)
 {
     if (mode || s->freq != freq || s->height != h || !h)
         *s = (struct v0_aspect){.freq = freq, .height = h};
     if (!mode && h) {
-        int vote = v0_letterbox(y, h);
+        int vote = v0_letterbox(y, h, stride);
         if (vote > 0 && s->evidence < 30) ++s->evidence;
         if (vote < 0 && s->evidence) --s->evidence;
         if (s->evidence == 30) s->crop = (h / 8) & ~1u;

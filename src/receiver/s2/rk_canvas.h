@@ -10,6 +10,11 @@
 
 #define RK_CANVAS_WIDTH 640u
 #define RK_CANVAS_HEIGHT 360u
+/* Shared NV12 storage is sized for the widest PAL field. The daemon
+ * checks the exact mapping size. File previews and OSD stay 640 x 360. */
+#define RK_FIELD_MAX_WIDTH 1600
+#define RK_FIELD_BYTES (RK_FIELD_MAX_WIDTH * 288u)
+_Static_assert(RK_FIELD_BYTES >= RK_CANVAS_WIDTH * RK_CANVAS_HEIGHT, "preview capacity");
 #define RK_CANVAS_MAGIC 0x5244534fu
 #define RK_NV12_MAGIC 0x3231564eu
 /* decoder working field + prev hold + published front + whole-field pin + beam zero-copy pin */
@@ -103,21 +108,20 @@ struct rk_canvas_frame {
 };
 
 struct rk_nv12_pixels {
-    uint8_t y[RK_CANVAS_WIDTH * RK_CANVAS_HEIGHT];
-    uint8_t uv[RK_CANVAS_WIDTH * (RK_CANVAS_HEIGHT / 2u)];
+    uint8_t y[RK_FIELD_BYTES];
+    uint8_t uv[RK_FIELD_BYTES / 2u];
 };
 
 /* Only bridge a single missing NV12 pair between two complete original
  * pairs in the same growing field. No reads from an older slot or field.
  * Marker 2 counts as ready for scaling but cannot seed another repair. */
 static inline int rk_canvas_bridge_pair(struct rk_nv12_pixels *px, uint8_t *written,
-                                        unsigned height, unsigned first)
+                                        unsigned height, unsigned first, unsigned w)
 {
-    if ((height != 240u && height != 288u) || first < 2u || (first & 1u) ||
+    if (!w || w > RK_FIELD_MAX_WIDTH || (height != 240u && height != 288u) || first < 2u || (first & 1u) ||
         first > height - 4u || (written[first] && written[first + 1u])) return 0;
     for (unsigned i = 0; i < 2u; ++i)
         if (written[first - 2u + i] != 1u || written[first + 2u + i] != 1u) return 0;
-    const unsigned w = RK_CANVAS_WIDTH;
     uint8_t *y = px->y + first * w;
     uint8_t *uv = px->uv + (first / 2u) * w;
     const uint8_t *above = y - w, *below = y + 2u * w;
@@ -193,42 +197,6 @@ static inline void rk_canvas_video0_bench(struct rk_canvas_shared *shared, uint6
         uint32_t next = elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
         __atomic_store_n(&shared->rx_to_video0_max_us, next, __ATOMIC_RELAXED);
     }
-}
-
-static inline uint32_t rk_video_level(float v, float low, float high)
-{
-    if (v < low) v = low;
-    if (v > high) v = high;
-    return (uint32_t)(v + 0.5f);
-}
-
-/* Compose the decoder's analog YUV to RGB matrix with the VIDEO0 limited-range
- * BT.709 RGB to YUV matrix. Pack one full-resolution Y, U and V for line scaling. */
-static inline uint32_t rk_video_yuv(float y, float u, float v)
-{
-    uint32_t luma = rk_video_level(16.0f + 219.140625f * y - 29.38776f * u - 37.48998f * v, 16, 235);
-    uint32_t cb = rk_video_level(128.0f + 260.53230f * u + 20.24660f * v, 16, 240);
-    uint32_t cr = rk_video_level(128.0f + 19.89199f * u + 186.2118f * v, 16, 240);
-    return luma | cb << 8 | cr << 16;
-}
-
-/* Only the producer reserves slots in this three-slot display queue. The reader
- * can move its pin only to the current front, which is always excluded. */
-static inline unsigned rk_field_work_slot(int front, int reader)
-{
-    unsigned slot = (unsigned)(front + 1) % RK_CANVAS_SLOTS;
-    if ((int)slot == reader) slot = (slot + 1u) % RK_CANVAS_SLOTS;
-    return slot;
-}
-
-/* One writer and one reader. The writer never touches a published or pinned slot. */
-static inline uint32_t rk_canvas_writable(const struct rk_canvas_shared *shared)
-{
-    uint32_t front = __atomic_load_n(&shared->front, __ATOMIC_SEQ_CST);
-    uint32_t reader = __atomic_load_n(&shared->reader, __ATOMIC_SEQ_CST);
-    uint32_t slot = 1u;
-    while (slot == front || slot == reader) ++slot;
-    return slot;
 }
 
 /* With independent decode and overlay producers, a slot is also reserved before

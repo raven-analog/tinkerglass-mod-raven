@@ -45,11 +45,6 @@ static inline const char *raven_conflict_why(const char *session, char *why, siz
     return NULL;
 }
 
-static inline int raven_conflict_at(const char *session)
-{
-    return raven_conflict_why(session, NULL, 0) != NULL;
-}
-
 #define RAVEN_SESSION_LOCK "/data/raven/run/session.lock"
 
 /* NULL when the receiver may start; else a short reason and, in why, the detail. */
