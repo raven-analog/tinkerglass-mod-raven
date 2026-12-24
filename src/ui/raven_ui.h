@@ -65,7 +65,7 @@ typedef struct {
     /* settings (analog.conf) */
     int aspect, topbar, scan_all, std_setting; /* std_setting 0 auto */
     int usb_kib;                               /* USB block size, 16, 8 or 4 KiB (experimental) */
-    int sampling, deinterlace;
+    int sampling, deinterlace, smooth_scaling;
     int decode_width;                          /* saved horizontal samples per active line */
     int hires_saver;                           /* bit 0: decode at 1280 at most, bit 1: a quarter of the colour columns */
     int margin_us;                             /* PhaseLock scanout target */
@@ -115,7 +115,7 @@ enum raven_rx_row {
 #endif
     RAVEN_RX_DIAG, RAVEN_RX_ABOUT, RAVEN_RX_COUNT
 };
-enum raven_exp_row { RAVEN_EXP_LOCK_PPM, RAVEN_EXP_USB_KIB, RAVEN_EXP_MARGIN, RAVEN_EXP_SAMPLING, RAVEN_EXP_RESOLUTION, RAVEN_EXP_HIRES, RAVEN_EXP_DEINTERLACE, RAVEN_EXP_COUNT };   /* G3 */
+enum raven_exp_row { RAVEN_EXP_LOCK_PPM, RAVEN_EXP_USB_KIB, RAVEN_EXP_MARGIN, RAVEN_EXP_SAMPLING, RAVEN_EXP_RESOLUTION, RAVEN_EXP_HIRES, RAVEN_EXP_DEINTERLACE, RAVEN_EXP_SMOOTH, RAVEN_EXP_COUNT };   /* G3 */
 
 /* Load mod/assets/raven_logo.rgba (NC01). 0 ok; without it the header draws the name as text. */
 int raven_logo_load(const char *path);

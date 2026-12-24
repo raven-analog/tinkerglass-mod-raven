@@ -741,8 +741,17 @@ static int g_search_held;
  * search held and the gain on auto, the hook writes the radio chips' gain registers itself, block
  * by block, without a new receive window. Each block reports the gain it ran at (rk_blk_hdr cvr
  * bits 24-31); while it does, the table loop below (gain_frame) stands still and only opens the
- * window at tune. A block with nothing there (hook off, a bus that didn't answer, an older hook)
- * hands the gain back to that loop. `set-fast-gain 0` turns it off. */
+ * window at tune. While the hook says it is off (RK_FG_WHY_*), it gets RK_FG_GRACE_US to come
+ * back by itself, then up to RK_FG_REOPENS new receive windows under the running stream
+ * (agc_block); only in between and after those does that loop take over. `set-fast-gain 0`
+ * turns it off. */
+#define RK_FG_GRACE_US 250000u
+#define RK_FG_REOPENS  3u
+static int g_fg_requested;            /* reader: the last stream request asked for it */
+static int g_fg_why;                  /* RK_FG_WHY_* of the last block, 0 while active */
+static int g_gain_reopen;             /* demod -> reader: open a new receive window, the stream runs on */
+static u32 g_fg_session;              /* reset_video: the attempts count again */
+static u32 g_fg_reopens;
 static int g_fast_gain_cfg = 1;
 static int g_fast_gain_cap;           /* the hook has RK_FM_CAP_FAST_GAIN */
 static int g_search_hold_cap;         /* the hook has RK_FM_CAP_SEARCH_HOLD (profile site) */
@@ -1298,7 +1307,27 @@ static int gain_frame(u32 code, u32 ns, int now, u32 clip_cnt)
     return to;
 }
 
-static void gain_reset_loop(void) { rk_smartagc_window_init(&G); }
+/* The N3's gain, where every change needs a new window and a fresh start of the stream (~0.6 s
+ * without picture). FM keeps its picture over a wide range of levels, so only a signal at the
+ * limit for 20 ms, or a second of one 14 dB under the aim, is worth that; then in one step. */
+#define GAIN_RARE_LOW    120u
+#define GAIN_RARE_HIGH_N (g_sample_hz / 50u)
+#define GAIN_RARE_LOW_N  g_sample_hz
+static u32 g_rare_high, g_rare_low;
+static int gain_frame_rare(u32 code, u32 ns, int now, u32 clip_cnt)
+{
+    const int high = code >= RK_SG_HARD || clip_cnt >= RK_SG_CLIP_HARD;
+    g_rare_high = high ? rk_smartgain_add_sat(g_rare_high, ns) : 0u;
+    g_rare_low = !high && code < GAIN_RARE_LOW ? rk_smartgain_add_sat(g_rare_low, ns) : 0u;
+    int to = now;
+    if (g_rare_high >= GAIN_RARE_HIGH_N) to = now - 12;
+    else if (g_rare_low >= GAIN_RARE_LOW_N) to = now + (int)((RK_SG_AIM - code) * 376u / 1000u);
+    else return now;
+    g_rare_high = g_rare_low = 0u;
+    return to < GAIN_MIN ? GAIN_MIN : to > GAIN_MAX ? GAIN_MAX : to;
+}
+
+static void gain_reset_loop(void) { g_rare_high = g_rare_low = 0u; rk_smartagc_window_init(&G); }
 
 /* Main thread, idle (no stream): are these the tables we know (G3 1600 or N3 0900)? */
 static int gain_check_set(const u32 *addrs)
@@ -1360,6 +1389,7 @@ static int cap_send_stream_request(void)
     if (g_fast_gain_cfg && ldi(&g_fast_gain_cap) && ldi(&g_search_held) &&
         (g_gain_ok ? g_gain_mode == 1 : 1))
         req.a3 |= RK_FM_FAST_GAIN_FLAG;
+    sti(&g_fg_requested, (req.a3 & RK_FM_FAST_GAIN_FLAG) != 0u);
     g_cap_request = req;
     g_cap_out = (struct usbdevfs_urb){ .type = USBDEVFS_URB_TYPE_BULK, .endpoint = EP_OUT,
                                       .buffer = &g_cap_request, .buffer_length = sizeof(req) };
@@ -1450,7 +1480,7 @@ static int stream_request(struct cap_reader *reader, u32 req_no, int *next)
         /* Keep the same prefetch lead as the baseline even in a longer window.
          * Stop requests arriving before that point only drain the current response. */
         if (hdr.len - at <= SB_DEFAULT_BLOCKS * bytes && ldi(&g_gain_want) == ldi(&g_gain_now) &&
-            !ldi(&g_s2prof_want) && !*next && !g_cap_out_busy && !wrong_format && !g_quit && ldi(&g_stream_want)) {
+            !ldi(&g_gain_reopen) && !ldi(&g_s2prof_want) && !*next && !g_cap_out_busy && !wrong_format && !g_quit && ldi(&g_stream_want)) {
             if (cap_send_stream_request() < 0) return -1;
             *next = 1;
             st_rel(&g_usb_prefetches, ld_acq(&g_usb_prefetches) + 1u);
@@ -1610,10 +1640,13 @@ static void reader_main(void)
             }
             /* A stop can race the prefetch. Read the one queued response before releasing USB. */
             if (r == 0 && !next && !g_quit && ldi(&g_stream_want) && !g_cap_out_busy &&
-                ldi(&g_gain_want) != ldi(&g_gain_now)) {
+                (ldi(&g_gain_want) != ldi(&g_gain_now) || ldi(&g_gain_reopen))) {
                 /* between two windows: the gain, then the next window (no prefetch was sent) */
                 int want = ldi(&g_gain_want);
                 u32 n = gain_msg_fill(&g_gain_msg, want, ldi(&g_search_held));
+                /* the G3's stream runs on over the write, always */
+                if (g_gain_state) g_gain_msg.q.a1 = RK_W32_KEEP_STREAM;
+                sti(&g_gain_reopen, 0);
                 g_cap_out = (struct usbdevfs_urb){ .type = USBDEVFS_URB_TYPE_BULK, .endpoint = EP_OUT,
                                                   .buffer = &g_gain_msg,
                                                   .buffer_length = (int)(sizeof(g_gain_msg.q) + n * 8u) };
@@ -1627,27 +1660,9 @@ static void reader_main(void)
                     break;
                 }
                 sti(&g_gain_now, want);
-                g_gain_changes++;
-                if (!g_gain_state && ldi(&g_search_held)) {
-                    /* N3: apply the new table via a clean release + re-hold (avoids L1C assert) */
-                    static struct odji_req hreq;
-                    struct odji_rsp hrsp;
-                    u8 hb = 0;
-                    for (u32 hval = 0; hval < 2u; hval++) {
-                        hreq = (struct odji_req){ ODJI_MAGIC, CMD_SEARCH_HOLD, hval, 0, 0, 0 };
-                        g_cap_out = (struct usbdevfs_urb){ .type = USBDEVFS_URB_TYPE_BULK, .endpoint = EP_OUT,
-                                                          .buffer = &hreq, .buffer_length = (int)sizeof(hreq) };
-                        if (sys_ioctl(g_usb, USBDEVFS_SUBMITURB, &g_cap_out) < 0) { r = -1; break; }
-                        g_cap_out_busy = 1;
-                        if (cap_read_exact(&reader, &hrsp, sizeof(hrsp), now_ms() + 2000u) < 0 ||
-                            hrsp.magic != ODJI_MAGIC || hrsp.cmd != CMD_SEARCH_HOLD || hrsp.len > 1u ||
-                            (hrsp.len && cap_read_exact(&reader, &hb, hrsp.len, now_ms() + 2000u) < 0)) {
-                            r = -1;
-                            break;
-                        }
-                    }
-                    if (r < 0) break;
-                }
+                st_rel(&g_gain_changes, g_gain_changes + 1u);
+                /* N3: the write parked the stream, and the start of the next one releases the
+                 * search and holds it again in a fresh window, which takes the new table */
                 if (cap_send_stream_request() < 0) { r = -1; break; }
                 next = 1;
             }
@@ -1701,8 +1716,9 @@ static u32 g_fusion_weights;
 
 static void agc_block(const u32 *h)
 {
-    static u32 seq, fg_absent;
-    static int was_fg, fg_seen_ever;
+    static const u32 reopen_us[RK_FG_REOPENS] = { RK_FG_GRACE_US, 2000000u, 8000000u };
+    static u32 seq, session, off_us, slow_us = RK_FG_GRACE_US, reopens, on_us;
+    static int was_fg;
     u32 info = h[7];
     st_rel(&g_fusion_weights, h[4]);
     u32 lv = (info >> 16) & 0xffu, gn = info >> 25;
@@ -1712,6 +1728,12 @@ static void agc_block(const u32 *h)
     u32 fg = h[5] >> 24;
     int fg_on = (fg & 0x80u) != 0u;
     sti(&g_fg_active, fg_on);
+    sti(&g_fg_why, fg_on ? 0 : (int)fg);
+    if (session != ld_acq(&g_fg_session)) {
+        session = ld_acq(&g_fg_session);
+        off_us = reopens = 0u;
+        slow_us = RK_FG_GRACE_US;
+    }
     if (fg_on && !was_fg) {
         /* One SmartAGC owner at a time: fast telemetry confirms the block controller. */
         gain_reset_loop();
@@ -1719,25 +1741,45 @@ static void agc_block(const u32 *h)
         g_fg_handoffs++;
     }
     if (fg_on) {                  /* the hook owns the gain: cancel stale auto SW writes, keep manual/stock */
-        fg_seen_ever = 1;
-        fg_absent = 0u;
+        off_us = 0u;
+        slow_us = RK_FG_GRACE_US;
+        on_us = rk_smartgain_add_sat(on_us, (u32)((u64)h[6] * 1000000u / g_sample_hz));
+        if (on_us >= 10000000u) reopens = 0u;    /* 10 s of it: a later loss is a new one */
+        if (g_gain_mode == 1) sti(&g_gain_reopen, 0);
         int now = ldi(&g_gain_now);
         if (g_gain_mode == 1 && now != GAIN_NONE && ldi(&g_gain_want) != now) sti(&g_gain_want, now);
         sti(&g_fg_db, (int)(fg & 0x7fu) - 64);
         g_fg_blocks++;
         return;
     }
-    if (fg_seen_ever && g_gain_mode == 1 && fg_absent < 32u) {
-        /* Missing one telemetry record is not an ownership transfer. Do not let
-         * the slow-window controller contend with an active block controller. */
-        if (++fg_absent < 32u) return;
+    on_us = 0u;
+    if (g_gain_mode != 1 || ldi(&g_gain_reopen)) return;
+    if (ldi(&g_fg_requested)) {
+        /* The hook should own the gain. It looks again at every request, so a block or a few
+         * without it are not an ownership transfer: do not let the slow-window controller
+         * contend. Then another window; with the amplifier off, at the gain a stream starts with. */
+        off_us = rk_smartgain_add_sat(off_us, (u32)((u64)h[6] * 1000000u / g_sample_hz));
+        if (g_gain_ok && g_gain_state && reopens < RK_FG_REOPENS && off_us >= reopen_us[reopens]) {
+            reopens++;
+            g_fg_reopens++;
+            slow_us = off_us + RK_FG_GRACE_US;
+            gain_reset_loop();
+            if (fg == RK_FG_WHY_AMP) sti(&g_gain_want, gain_initial());
+            sti(&g_gain_reopen, 1);
+            return;
+        }
+        if (off_us < slow_us) return;
+    }
+    if (was_fg) {
         gain_reset_loop();
-        if (was_fg) { was_fg = 0; g_fg_handoffs++; }
+        was_fg = 0;
+        g_fg_handoffs++;
         g_fg_watchdog++;
     }
     int now = ldi(&g_gain_now);
-    if (g_gain_mode == 1 && now != GAIN_NONE && ldi(&g_gain_want) == now) {
-        int to = gain_frame(lv, h[6], now, clip_cnt);
+    if (now != GAIN_NONE && ldi(&g_gain_want) == now) {
+        int to = g_gain_state ? gain_frame(lv, h[6], now, clip_cnt)
+                              : gain_frame_rare(lv, h[6], now, clip_cnt);
         if (to != now) sti(&g_gain_want, to);
     }
 }
@@ -2240,6 +2282,8 @@ static int pause_video(void)
 
 static void reset_video(void)
 {
+    __atomic_add_fetch(&g_fg_session, 1u, __ATOMIC_RELEASE);
+    sti(&g_gain_reopen, 0);
     beam_break_field();
     rk_beam_rate_reset(&g_beam_rate);
     g_beam_unlocked_fields = 0u;
@@ -2263,9 +2307,13 @@ static u32 hook_caps(void)
 {
     struct odji_rsp rsp;
     u32 info[12];
-    if (s2_ensure() != 0) return 0;
-    if (s2_cmd(CMD_INFO, 0, 0, 0, 0, NULL, 0, &rsp, info, sizeof(info), 2000) != 0 || rsp.status || rsp.len < 12u) return 0;
-    return info[2] >> 8;
+    /* one lost answer must not cost the stream its search hold and fast gain */
+    for (int tries = 0; tries < 2; tries++) {
+        if (s2_ensure() != 0) return 0;
+        if (s2_cmd(CMD_INFO, 0, 0, 0, 0, NULL, 0, &rsp, info, sizeof(info), 2000) == 0 && !rsp.status &&
+            rsp.len >= 12u) return info[2] >> 8;
+    }
+    return 0;
 }
 
 /* Gate B: tell the hook to re-park the analog tune every block so the stock re-acquisition
@@ -3210,6 +3258,12 @@ static void write_status(void)
     p = p_str(p, "\nfast_gain_blocks="); p = p_u64(p, g_fg_blocks);
     p = p_str(p, "\nfast_gain_handoffs="); p = p_u64(p, g_fg_handoffs);
     p = p_str(p, "\nfast_gain_watchdog="); p = p_u64(p, g_fg_watchdog);
+    {
+        static const char *const why[] = { "none", "hold", "amp", "steps", "table", "byte", "bus" };
+        const u32 w = (u32)ldi(&g_fg_why);
+        p = p_str(p, "\nfast_gain_why="); p = p_str(p, w < sizeof(why) / sizeof(why[0]) ? why[w] : "unknown");
+    }
+    p = p_str(p, "\nfast_gain_reopens="); p = p_u64(p, g_fg_reopens);
     p = p_str(p, "\ndc_slow="); p = p_u64(p, (u64)g_dc_slow_cfg);
     p = p_str(p, "\nst_shed="); p = p_u64(p, work_delta(&st_shed, &last_shed));
     p = p_str(p, "\nst_backlog_max_us="); p = p_u64(p, __atomic_exchange_n(&g_backlog_max_us, 0u, __ATOMIC_RELAXED));
@@ -3782,8 +3836,9 @@ int c_main(int argc, char **argv)
     rk_cvbs_set_line_sink(scale_decoded_line);
     rk_cvbs_set_nv12_target(nv12_line_target);
     if (g_canvas_viewer) g_field_width = rk_cvbs_set_width(decode_width);
-    g_chroma_columns = g_field_width / (chroma_quarter && g_field_width >= 1280u ? 4u : g_field_width > 1024u ? 2u : 1u);
     rk_cvbs_set_chroma_quarter(chroma_quarter != 0u);
+    /* Match the requested session, never switch filters on a live rate fallback. */
+    g_chroma_columns = rk_cvbs_set_detail960(g_canvas_viewer && !g_sampling && g_field_width == 960u);
     load_config_files();
     if (!g_sync_field_end) rk_cvbs_set_field_end(field_end_async);
     if (!g_cfg_have) out_str("warning: no l1c.cfg yet - RF commands wait for l1c.cfg\n");
@@ -3813,6 +3868,12 @@ int c_main(int argc, char **argv)
             /* continuous stream: the threads do the work, the main thread draws */
             static u32 seen_seq, rendered_seq, seen_epoch;
             static u64 last_render, last_field_ms;
+            static u32 seen_gain_changes;
+            if (seen_gain_changes != ld_acq(&g_gain_changes)) {
+                /* the gap of our own gain write is not overload: no fallback to Standard for it */
+                seen_gain_changes = ld_acq(&g_gain_changes);
+                g_sampling_guard = (struct rk_sampling_guard){t, sampling_gaps(), sampling_losses(), 0};
+            }
             if (g_sampling_flags && ldi(&g_stream_want) &&
                 rk_sampling_overloaded(&g_sampling_guard, t, sampling_gaps(), sampling_losses()))
                 st_rel(&g_sampling_fallback, 1u);
@@ -3834,6 +3895,8 @@ int c_main(int argc, char **argv)
                     S.live = 0;
                     continue;
                 }
+                /* the hold did not take at the tune: again, fast gain needs it */
+                if (search_hold_wanted() && !ldi(&g_search_held)) search_hold_set(1);
                 /* all four chains as IQ8X4 records; the hook checks rate and layout first.
                  * The N3 always uses 8 KiB USB blocks, the G3 the menu's choice: 8/4 KiB double/quadruple
                  * the drains relative to 16 KiB, and at 20 MHz the Sparrow2 has the least room for them. */

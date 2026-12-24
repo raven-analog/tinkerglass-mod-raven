@@ -2,9 +2,9 @@
   "schema": 3,
   "id": "twotoz_analog",
   "name": "Raven Analog",
-  "version": "0.1.95",
+  "version": "0.1.96",
   "summary": "Analog mod, made by the same developers as C5VRX",
-  "description": "One analog mod at a time is recommended; another one installed does no harm. Stop standalone Raven first. Select Raven Analog in Select Aircraft to use the 5.8 GHz receiver. Raven 0.1.11 for Goggles 3 firmware 01.00.1600 only.",
+  "description": "One analog mod at a time is recommended; another one installed does no harm. Stop standalone Raven first. Select Raven Analog in Select Aircraft to use the 5.8 GHz receiver. Raven 0.1.12 for Goggles 3 firmware 01.00.1600 only.",
   "authors": [
     "Twotoz"
   ],

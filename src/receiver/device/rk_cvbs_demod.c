@@ -42,7 +42,11 @@ static int g_decode_width = CVBS_OUT_W;
  * chroma low-pass takes a faster pole there (rk_pq_chroma_pole), about the same bandwidth in
  * time. Not below: at 960 pixels half the columns would fold the mixer's 2 fsc product (PAL
  * 8.87 MHz) back onto the colour. */
-static inline int rk_chroma_half(void) { return g_decode_width > 1024; }
+static inline int rk_mixer_half(void) { return g_decode_width > 1024; }
+/* At Standard 960, mix at full width and reject 2 fsc BEFORE dropping to
+ * 480 columns. Only the downstream colour stages operate on pairs. */
+static int g_detail960;
+static inline int rk_chroma_half(void) { return rk_mixer_half() || g_detail960; }
 /* Option (rk_cvbs_set_chroma_quarter), from 1280 pixels: from the mixer to the matrix the colour is
  * kept once per four pixels. rk_chroma_decimate makes the columns and is their low-pass too;
  * rk_chroma_expand makes the pairs again. */
@@ -739,7 +743,7 @@ void rk_cvbs_set_line_sink(void (*sink)(const struct rk_cvbs_line *l))
 void rk_cvbs_set_nv12_target(int (*target)(const struct rk_cvbs_line *l, uint8_t **y, uint8_t **uv))
 {
     g_nv12_target = target;
-    if (!target) g_decode_width = CVBS_OUT_W;
+    if (!target) { g_decode_width = CVBS_OUT_W; g_detail960 = 0; }
 }
 
 unsigned rk_cvbs_set_width(unsigned width)
@@ -747,8 +751,15 @@ unsigned rk_cvbs_set_width(unsigned width)
     if (!g_nv12_target || (width != 704 && width != 720 && width != 768 && width != 800 &&
         width != 960 && width != 1024 && width != 1152 && width != 1280 && width != 1440 && width != 1600))
         width = CVBS_OUT_W;
+    g_detail960 = 0;
     g_decode_width = (int)width;
     return width;
+}
+
+unsigned rk_cvbs_set_detail960(int on)
+{
+    g_detail960 = on && g_decode_width == 960;
+    return (unsigned)rk_chroma_cols();
 }
 
 void rk_cvbs_set_chroma_quarter(int on)
@@ -1034,7 +1045,7 @@ static void rk_fx_gather_tables(void)
     const int16_t *const pos[3] = { TX.i0, TX.ip, TX.in };
     const int groups = g_decode_width / 8;
     TN.ok = 1;
-    TN.wide = rk_chroma_half();             /* rk_fx_comb_chroma has no wide 0 for these */
+    TN.wide = rk_mixer_half();             /* rk_fx_comb_chroma has no wide 0 for these */
     /* the narrowest window that holds every group */
     for (int g = 0; g < groups; g++) {
         const int x = 8 * g;
@@ -1068,7 +1079,7 @@ static void rk_fx_gather_tables(void)
  * >> 15). The prefix uses TX's existing positions (NEON gathers); the suffix uses one clamped position.
  * When cp/cq are non-NULL, fuses chroma mixing (p = c*cos >> 14, q = c*sin >> 14) while ccol is
  * already in NEON registers, avoiding a second 1,280 B pass over ccol.
- * half (rk_chroma_half): one p, q per pixel pair, the mean of its two products.
+ * half (rk_mixer_half): one p, q per pixel pair, the mean of its two products.
  * small: |lb| <= 16382 on this line, so |c| fits 15 bits and (c cos + 2^13) >> 14 is one SQRDMULH. */
 #define RK_FX_SMALL_PEAK 115   /* codes: 115 * 25939 / 256 * 45964 / 32768 (the FIR's L1 norm) < 16382 */
 #if RK_NEON
@@ -1208,7 +1219,7 @@ static void rk_fx_comb_chroma(const int16_t *lb, const int16_t *i0, const int16_
                               int16_t *ycol, int16_t *ccol, int16_t *cp, int16_t *cq, int small)
 {
 #define RK_COMB(W, S, H) rk_fx_comb_chroma_v(lb, i0, f0, ip, fp, in, fn, prefix, tail, cc, cs, ycol, ccol, cp, cq, W, S, H)
-    if (rk_chroma_half()) {
+    if (rk_mixer_half()) {
         if (TN.wide == 2) RK_COMB(2, 0, 1);
         else RK_COMB(1, 0, 1);              /* these widths come with the high rates only */
     } else if (TN.wide == 2) RK_COMB(2, 0, 0);
@@ -1912,7 +1923,7 @@ static __attribute__((noinline)) void rk_chroma_decimate(int16_t *cp, int16_t *c
 #else
 #define RK_MEAN(A, B) (((A) + (B)) >> 1)
 #define RK_MULR(A, B) (((A) * (B) + 16384) >> 15)
-    int16_t t[RK_FIELD_MAX_WIDTH / 2 + 6], *const w = t + 3;    /* the line with its ends repeated */
+    int16_t t[RK_FIELD_MAX_WIDTH + 6], *const w = t + 3;    /* the line with its ends repeated */
     for (int k = 0; k < 2; k++) {
         int16_t *const c = k ? cq : cp;
         __builtin_memcpy(w, c, (unsigned)(2 * cols) * sizeof *w);
@@ -2290,6 +2301,41 @@ static void rk_pq_blend_y(uint8_t *y, const uint8_t *prev, int t)
         int w = a < t ? a : 2 * t - a;
         int delta = w > 0 ? w / 2 : 0;
         y[x] += d < 0 ? -delta : delta;
+    }
+#endif
+}
+
+/* Standard 960 only. Work on limited-range NV12 luma after noise reduction,
+ * before publication. Gain falls from 1/8 to zero at half PQ. Keep the
+ * previous original pixel across stores, including at the vector boundary. */
+static void rk_detail960_y(uint8_t *y, int level)
+{
+    if (level >= RK_PQ_ONE / 2) return;
+    const int gain = RK_PQ_ONE / 2 - level;
+#if RK_NEON
+    const int16x8_t limit = vdupq_n_s16(12);
+    uint8x8_t cur = vld1_u8(y), prev = vdup_n_u8(y[0]);
+    for (int x = 0; x < 960; x += 8) {
+        const uint8x8_t next = x + 8 < 960 ? vld1_u8(y+x+8) : vdup_n_u8(y[959]);
+        const uint16x8_t neighbours = vaddl_u8(vext_u8(prev, cur, 7), vext_u8(cur, next, 1));
+        const int16x8_t center = vreinterpretq_s16_u16(vmovl_u8(cur));
+        const int16x8_t d = vsubq_s16(vshlq_n_s16(center, 1), vreinterpretq_s16_u16(neighbours));
+        /* Q15 rounded multiply implements (d * gain + 512) >> 10. */
+        const int16x8_t scaled = vqrdmulhq_n_s16(d, (int16_t)(gain << 5));
+        const int16x8_t boost = vmaxq_s16(vnegq_s16(limit), vminq_s16(limit, scaled));
+        const uint8x8_t result = vqmovun_s16(vaddq_s16(center, boost));
+        vst1_u8(y+x, vmax_u8(vdup_n_u8(16), vmin_u8(vdup_n_u8(235), result)));
+        prev = cur;
+        cur = next;
+    }
+#else
+    int left = y[0];
+    for (int x = 0; x < 960; ++x) {
+        int c = y[x], right = x < 959 ? y[x+1] : c;
+        int d = ((2*c - left - right) * gain + 512) >> 10;
+        int v = c + (d < -12 ? -12 : d > 12 ? 12 : d);
+        y[x] = (uint8_t)(v < 16 ? 16 : v > 235 ? 235 : v);
+        left = c;
     }
 #endif
 }
@@ -2972,7 +3018,7 @@ static void rk_line_front(const struct rk_line_rec *r, struct rk_front *f, struc
                       do_chroma ? f->cp : 0, do_chroma ? f->cq : 0, small);
     if (do_chroma) {
         int16_t *cp = f->cp, *cq = f->cq;
-        if (rk_chroma_quarter()) {
+        if (g_detail960 || rk_chroma_quarter()) {
             rk_chroma_decimate(cp, cq, rk_chroma_cols(), pq_on && level >= RK_PQ_ONE / 2);
         } else if (pq_on) {
             f->lpf = 1;   /* rk_front_chroma: with the batch's other lines */
@@ -3170,6 +3216,7 @@ static void rk_line_back(fm_cvbs_demod_t *d, const struct rk_line_rec *r, struct
             }
         }
         rk_pq_vertical_y(o.y, r, pq_level);
+        if (g_detail960) rk_detail960_y(o.y, pq_level);
     } else {
         rk_fx_yuv(ycol, use_chroma ? ucol : 0, use_chroma ? vcol : 0, &m, y8, cb8, cr8);
         if (pq_on && use_chroma && g_pq_core > 0 && pq_level > 0) {

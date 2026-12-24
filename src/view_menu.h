@@ -376,6 +376,7 @@ static void *vm_thread(void *arg)
                          m.rf_bw != prev_m.rf_bw || m.phaselock_hz != prev_m.phaselock_hz ||
                          m.aspect != prev_m.aspect || m.display_mode != prev_m.display_mode || m.lock_ppm != prev_m.lock_ppm || m.usb_kib != prev_m.usb_kib ||
                          m.decode_width != prev_m.decode_width || m.sampling != prev_m.sampling ||
+                         m.smooth_scaling != prev_m.smooth_scaling ||
                          m.deinterlace != prev_m.deinterlace || m.hires_saver != prev_m.hires_saver ||
                          m.margin_us != prev_m.margin_us || m.display_state != prev_m.display_state ||
                          m.scan_all != prev_m.scan_all || memcmp(&d, &prev_d, sizeof d) != 0));

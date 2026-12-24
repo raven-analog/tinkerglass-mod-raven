@@ -20,6 +20,8 @@ extern "C" {
 /* Set once after installing the NV12 target, before starting the workers.
  * Returns the active stride in bytes (one luma byte per pixel). */
 unsigned rk_cvbs_set_width(unsigned width);
+/* After width and colour selection, before workers. Returns actual chroma columns. */
+unsigned rk_cvbs_set_detail960(int on);
 /* From 1280 pixels: filter the colour once per four pixels instead of two. Before the first feed. */
 void rk_cvbs_set_chroma_quarter(int on);
 

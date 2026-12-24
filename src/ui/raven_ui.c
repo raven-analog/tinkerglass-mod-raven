@@ -418,19 +418,22 @@ void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel)
                            m->sampling == 1 ? "High  20.48 MS/s" : "Standard  15.36 MS/s";
     row(ui, MENU_X, y, MENU_W, ROW_H, "Sampling", sampling,
         ROW_CHOICE, sel == RAVEN_EXP_SAMPLING, m->rf_bw ? RV_TEXT : RV_MUTED); y += ROW_H;
+    const int detail960 = m->decode_width == 960 && !m->sampling;
     char resolution[32];
     snprintf(resolution, sizeof resolution, "%d px%s", m->decode_width,
-             m->decode_width == 640 ? " (Standard)" :
+             detail960 ? " (Detail)" :
              m->decode_width > 1280 && (m->hires_saver & 1) ? " (runs 1280)" : "");
     row(ui, MENU_X, y, MENU_W, ROW_H, "Resolution", resolution,
         ROW_CHOICE, sel == RAVEN_EXP_RESOLUTION, RV_TEXT); y += ROW_H;
     static const char *const saver[] = {"Off", "Max 1280 px", "1/4 colour", "1280 + 1/4 colour"};
     row(ui, MENU_X, y, MENU_W, ROW_H, "High-res saver", saver[m->hires_saver & 3],     /* 1280 px and up */
         ROW_CHOICE, sel == RAVEN_EXP_HIRES, m->decode_width >= 1280 ? RV_TEXT : RV_MUTED); y += ROW_H;
-    row(ui, MENU_X, y, MENU_W, ROW_H, "Deinterlacing", m->deinterlace ? "Adaptive" : "Off",
-        ROW_CHOICE, sel == RAVEN_EXP_DEINTERLACE, RV_TEXT); y += ROW_H;
-    hint(ui, MENU_X, y + 24, MENU_W, sel == RAVEN_EXP_DEINTERLACE ?
-         "Needs a restart of Analog" : sel == RAVEN_EXP_SAMPLING ?
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Deinterlacing", (detail960 || m->deinterlace) ? "Adaptive" : "Off",
+        ROW_CHOICE, sel == RAVEN_EXP_DEINTERLACE, detail960 ? RV_MUTED : RV_TEXT); y += ROW_H;
+    row(ui, MENU_X, y, MENU_W, ROW_H, "Smooth Scaling", (detail960 || m->smooth_scaling) ? "On" : "Off",
+        ROW_CHOICE, sel == RAVEN_EXP_SMOOTH, detail960 ? RV_MUTED : RV_TEXT); y += ROW_H;
+    hint(ui, MENU_X, y + 24, MENU_W, (sel == RAVEN_EXP_DEINTERLACE || sel == RAVEN_EXP_SMOOTH) ?
+         (detail960 ? "Included in 960 px Detail" : "Needs a restart of Analog") : sel == RAVEN_EXP_SAMPLING ?
          (!m->rf_bw ? "High and Full require 20 MHz" : "Needs a restart of Analog") :
          sel == RAVEN_EXP_HIRES ? (m->decode_width < 1280 ? "For 1280 px and up" : "Needs a restart of Analog") :
          sel == RAVEN_EXP_RESOLUTION ? "Needs a restart of Analog" : "‹ › change   BACK receiver");

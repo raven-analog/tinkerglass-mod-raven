@@ -99,6 +99,13 @@ static inline uint32_t rk_fm_budget_blocks(uint32_t budget_us, uint32_t block_by
     return blocks;
 }
 #define RK_FM_CMD_PARK_STREAM 25u
+/* CMD_W32_BATCH a1: gain writes between two stream requests. The hook leaves the stream parked
+ * where it is instead of starting it over (a start takes 0.3-0.6 s without picture). A hook
+ * that does not know it starts over, as before. */
+#define RK_W32_KEEP_STREAM 0x5045454bu
+/* Why the hook's fast gain is off: rk_blk_hdr cvr bits 24-30 while bit 31 is 0. */
+enum { RK_FG_WHY_NONE, RK_FG_WHY_HOLD, RK_FG_WHY_AMP, RK_FG_WHY_STEPS, RK_FG_WHY_TABLE,
+       RK_FG_WHY_BYTE, RK_FG_WHY_BUS };
 /* 27 was RK_FM_CMD_IQ8X4_CFG (a dump format word for IQ8X4). Retired: IQ8X4 uses the stock
  * word 0x00103100 with mask 0x0f plus path-mode alignment (rk_s2_hook.c rk_cal_align). A hook
  * answers 27 with ST_UNKNOWN; do not reuse the number. */
