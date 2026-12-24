@@ -69,7 +69,9 @@ struct rk_beam_stripe {
     uint32_t field;
     uint32_t slot_gen;              /* slot generation when published (guards against reuse) */
     uint16_t row, end, height, slot;/* 1-based NV12 slot in rk_canvas_shared->frames[] */
-    int32_t vshift;                 /* field parity, quarter field lines (rk_cvbs_line.vshift) */
+    int16_t vshift;                 /* field parity, quarter field lines (rk_cvbs_line.vshift) */
+    uint16_t loose;                 /* drawn on the flywheel, or rows of the field before in it: its
+                                     * time says nothing of the camera's */
     uint64_t ready_us;
 };
 
@@ -143,6 +145,22 @@ static inline struct rk_beam_stripe *rk_beam_reserve(struct rk_beam_ring *ring)
 static inline void rk_beam_submit(struct rk_beam_ring *ring)
 {
     __atomic_store_n(&ring->write, ring->write + 1u, __ATOMIC_RELEASE);
+}
+
+/* Producer: the field is ready up to row `to`, *row is where the last call left off. The end of the
+ * next full stripe, 0 when there is none yet. Rows before `filled` are not this field's but the one
+ * before's, for a gap; *old says that the stripe has some. */
+static inline unsigned rk_beam_next_stripe(unsigned *row, unsigned to, unsigned filled,
+                                           int *has_filled, int *old)
+{
+    if (*row >= to) return 0u;
+    const unsigned full = (*row / RK_BEAM_ROWS + 1u) * RK_BEAM_ROWS;
+    if (filled > *row) *has_filled = 1;
+    *row = full < to ? full : to;
+    if (*row != full) return 0u;
+    *old = *has_filled;
+    *has_filled = 0;
+    return full;
 }
 
 static inline const struct rk_beam_stripe *rk_beam_peek(struct rk_beam_ring *ring)
@@ -527,6 +545,7 @@ struct rk_beam_pacer {
     int      race_far;        /* PhaseLock: large leads are raced too (rk_safe_max_lead), smaller aim */
     double   pll_most_ppm;    /* PhaseLock: the largest trim (menu, 100..300); 0 = 100 */
     int      pll_locked;
+    double   pll_off_ppm;         /* the same before the clamp: over the trim no pull can hold it */
     double   pll_fit_ppm;         /* base static rate residual for current (h, v) vs camera */
     double   pll_trim_ppm;        /* target clock speed offset (+ = faster panel) */
     double   pll_learnt_ppm;      /* integral residual learnt from steady-state phase error */
@@ -603,8 +622,12 @@ static inline void rk_beam_pacer_set_pll_fit(struct rk_beam_pacer *p,
     double t_cam_us = ((double)field_ns * 1.0e-3) * (1.0 + (double)skew_ppm_x100 * 1.0e-8);
     if (t_cam_us <= 0.0) return;
     double fit = (t_panel_us / t_cam_us - 1.0) * 1.0e6;
-    if (fit > RK_BEAM_PLL_MOST_PPM) fit = RK_BEAM_PLL_MOST_PPM;
-    if (fit < -RK_BEAM_PLL_MOST_PPM) fit = -RK_BEAM_PLL_MOST_PPM;
+    /* The menu's trim, not the default one: a camera beyond the clamp is held by its phase error
+     * alone, and that error comes out of the margin. */
+    const double most = rk_beam_pll_most(p);
+    p->pll_off_ppm = fit;
+    if (fit > most) fit = most;
+    if (fit < -most) fit = -most;
     p->pll_fit_ppm = fit;
 }
 

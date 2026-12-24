@@ -612,14 +612,15 @@ static int rk_pal_switch(float acc_c, float acc_s, uint64_t start, float fs, flo
     return sw;
 }
 
-#define RK_SHED_MAX 2u       /* skip at most this many fields in a row (floor ~1/3 of fields) */
+#define RK_SHED_MAX 2u       /* skip at most this many fields in a row (floor ~1/3 of fields), unless
+                              * the lines still to be drawn pile up (load 2) */
 
 /* decide render/skip for the NEXT field at a real field boundary (not for gap-ended fields) */
 static inline void rk_field_shed(void)
 {
     g_st.last_rendered = g_st.render;
     g_st.rendered_lines = 0;
-    if (!g_st.behind || g_st.skip_run >= RK_SHED_MAX) {
+    if (!g_st.behind || (g_st.behind < 2 && g_st.skip_run >= RK_SHED_MAX)) {
         g_st.render = 1;
         g_st.skip_run = 0;
     } else {
@@ -826,7 +827,7 @@ struct rk_line_rec {
     struct rk_cvbs_field_end fe;
 };
 
-#define RK_LQ_N 384u               /* queued lines: more than a field plus a job (263 + 160) */
+#define RK_LQ_N 768u               /* queued lines: ~49 ms, or some three drawn fields */
 static struct {
     struct rk_line_rec rec[RK_LQ_N];
     uint32_t w, r;                 /* lines queued / decoded (free-running) */
@@ -3407,17 +3408,16 @@ static struct rk_line_rec *rk_lq_slot(void)
     }
 }
 
-static struct rk_line_rec *rk_lq_try_slot(void)
+/* Not waiting (rk_cvbs_set_nonblocking): the sync goes on with every sample whatever the workers do. With
+ * the queue full a line is left out, the lines already there stay, and the last few places are for
+ * field ends, so that every field is still counted. */
+#define RK_LQ_MARKS 8u
+static struct rk_line_rec *rk_lq_try_slot(int marker)
 {
-    if (!g_lq.mode) return &g_line_now;
-    rk_lq_cancel_retire();
-    uint32_t r = __atomic_load_n(&g_lq.r, __ATOMIC_SEQ_CST);
-    if (g_lq.w - r < RK_LQ_N) return &g_lq.rec[g_lq.w % RK_LQ_N];
     if (!g_lq.nonblocking || g_lq.mode != 2) return rk_lq_slot();
-    rk_cvbs_decode_cancel();
-    r = __atomic_load_n(&g_lq.r, __ATOMIC_SEQ_CST);
-    if (g_lq.w - r < RK_LQ_N) return &g_lq.rec[g_lq.w % RK_LQ_N];
-    return 0;
+    rk_lq_cancel_retire();
+    const uint32_t queued = g_lq.w - __atomic_load_n(&g_lq.r, __ATOMIC_SEQ_CST);
+    return queued < (marker ? RK_LQ_N : RK_LQ_N - RK_LQ_MARKS) ? &g_lq.rec[g_lq.w % RK_LQ_N] : 0;
 }
 
 /* A field just completed (frames_completed and last_rendered are set): with async field ends,
@@ -3426,7 +3426,7 @@ static int g_no_mark;   /* a flush (stop) ends no field the old way either */
 static void rk_field_mark(fm_cvbs_demod_t *d)
 {
     if (g_no_mark || !rk_cvbs_field_async()) return;
-    struct rk_line_rec *r = rk_lq_try_slot();
+    struct rk_line_rec *r = rk_lq_try_slot(1);
     if (!r) {
         g_st.last_rendered = 0;
         return;
@@ -3527,7 +3527,7 @@ static void rk_line_begin_at(fm_cvbs_demod_t *d, int line_len)
     if (d->frames_completed != g_st.par_field) rk_field_parity(d, y);
 
     rk_fx_tables_sync(d, d->sample_rate_hz, is_pal);
-    struct rk_line_rec *r = rk_lq_try_slot();
+    struct rk_line_rec *r = rk_lq_try_slot(0);
     if (!r) {
         g_st.render = 0;
         g_st.last_rendered = 0;
@@ -4251,7 +4251,10 @@ static void rk_fs_event(fm_cvbs_demod_t *d, int32_t thr)
             if (g_st.on) { g_st.synced = 1; g_st.vs_miss = 0; }
             d->vsync_count++;
             d->lines_last_field = d->cur_line;
-            if (d->force_std == CVBS_STD_AUTO && d->cur_line > 200 && d->cur_line < 350) {
+            /* A stream goes by three field lengths in a row (rk_std_from_field_length). Its line count
+             * wraps at the standard it already has, so here one false V-sync in a weak PAL picture
+             * could only ever say NTSC. */
+            if (!g_st.on && d->force_std == CVBS_STD_AUTO && d->cur_line > 200 && d->cur_line < 350) {
                 const float fs = (float)d->sample_rate_hz;
                 if (d->cur_line > 285) {
                     d->detected_std = CVBS_STD_PAL;
@@ -4557,7 +4560,7 @@ int rk_cvbs_sync_current(void)
  * fed since the stream start, by stream sample index; a block is released (rk_cvbs_feed_released)
  * once the line in progress and every queued line start after it. Only the sync thread writes
  * the map; the decode thread reads entries no queued line can have released. */
-#define RK_FEED_MAP 64u
+#define RK_FEED_MAP 128u           /* > the caller's ring (SB_N in the daemon); a power of two */
 static struct rk_fmap { uint64_t start; uint32_t n; const uint8_t *p; } g_fmap[RK_FEED_MAP];
 static uint32_t g_fmap_w, g_fmap_r;   /* blocks fed / released (free-running) */
 
@@ -4683,7 +4686,7 @@ void rk_cvbs_stream_tune(float click_rad)
 
 void rk_cvbs_set_load(int behind)
 {
-    g_st.behind = behind ? 1 : 0;
+    g_st.behind = behind;
 }
 
 int rk_cvbs_last_rendered(void)

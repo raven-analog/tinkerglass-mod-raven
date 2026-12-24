@@ -170,6 +170,33 @@ struct rk_canvas_shared {
     struct rk_jit_ring jit;   /* experimental stock-100Hz frameless JIT band metadata */
 };
 
+/* A drawn field always carries its number, static too (0: a preview, a blank canvas or a scan):
+ * the viewer shows it, counts it and keeps its display mode on it. Whether the decoder trusts the
+ * field's sync stands beside it, for what may only follow a real camera (rk_canvas_synced). */
+static inline void rk_canvas_mark_field(struct rk_canvas_header *header, uint32_t seq, int synced)
+{
+    header->reserved[RK_CANVAS_FIELD_SEQ] = seq;
+    header->reserved[RK_CANVAS_FIELD_META] = RK_CANVAS_FIELD_TAG;
+    header->hsync_score = seq && synced ? 100u : 0u;
+}
+
+static inline uint32_t rk_canvas_field_seq(const struct rk_canvas_header *header)
+{
+    return header->reserved[RK_CANVAS_FIELD_META] == RK_CANVAS_FIELD_TAG
+        ? header->reserved[RK_CANVAS_FIELD_SEQ] : 0u;
+}
+
+static inline int rk_canvas_synced(const struct rk_canvas_header *header)
+{
+    return rk_canvas_field_seq(header) != 0u && header->hsync_score != 0u;
+}
+
+/* The height of a drawn field (mode 1: analog), 0 for anything else. */
+static inline unsigned rk_canvas_field_height(const struct rk_canvas_header *header)
+{
+    return header->mode == 1u && rk_canvas_field_seq(header) ? header->h : 0u;
+}
+
 static inline void rk_canvas_set_rx_us(struct rk_canvas_header *header, uint64_t rx_us)
 {
     header->reserved[RK_CANVAS_RX_US_LO] = (uint32_t)rx_us;
@@ -259,9 +286,7 @@ static inline int rk_canvas_hdr_fresh(const struct rk_canvas_header *hdr, uint64
                                       uint64_t live_max_ms, uint64_t hold_max_ms)
 {
     if (!hdr || now_ms < hdr->published_ms) return 0;
-    uint32_t field = (hdr->reserved[RK_CANVAS_FIELD_META] == RK_CANVAS_FIELD_TAG)
-                         ? hdr->reserved[RK_CANVAS_FIELD_SEQ] : 0u;
-    uint64_t limit = (field != 0u && hdr->mode == 1u) ? live_max_ms : hold_max_ms;
+    uint64_t limit = (hdr->mode == 1u && rk_canvas_field_seq(hdr)) ? live_max_ms : hold_max_ms;
     return (now_ms - hdr->published_ms) <= limit;
 }
 

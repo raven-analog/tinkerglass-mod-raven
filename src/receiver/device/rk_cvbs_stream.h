@@ -38,9 +38,40 @@ void rk_cvbs_stream_tune(float click_rad);
 int rk_cvbs_stream_synced(void);
 /* Current receiver lock, allowing two missing field boundaries for recovery. */
 int rk_cvbs_sync_current(void);
-/* Field-granular load shed: behind=1 makes the demod skip whole fields' decode (sync keeps
+/* Field-granular load shed (behind: rk_cvbs_behind; 2 skips without a floor): behind=1 makes the demod skip whole fields' decode (sync keeps
  * running) so the picture drops to a lower rate instead of tearing when the decode saturates. */
 void rk_cvbs_set_load(int behind);
+/* How much longer (us) to wait before a field is shed or samples are skipped. After a USB hiccup
+ * the input comes in at once, and workers that need well under a line's time for a line clear it
+ * by themselves. Shedding then costs a field and gains nothing (host, 31 us a line, a 20 ms hiccup
+ * every 100 ms: 1..5 fields of 120 shed, now 0, p99 delay ~10.5 ms either way). A slow decoder, or
+ * one whose rate is not known yet, gets nothing: there the delay would only grow. Nor does a block
+ * ring too short to hold the input meanwhile. */
+#define RK_CVBS_SPARE_LINE_NS 40000u
+#define RK_CVBS_SPARE_RING_US 48000u
+#define RK_CVBS_PATIENCE_US   8000u
+/* Once a block. *mean_ns: the caller's, 0 at the start. The measured rate is that of ~16 lines and
+ * swings most in the very burst this is about, so ~0.3 s of blocks decide. */
+static inline unsigned rk_cvbs_patience_us(unsigned *mean_ns, unsigned line_ns, unsigned ring_us)
+{
+    if (!line_ns) return 0u;
+    if (!*mean_ns) *mean_ns = line_ns;
+    *mean_ns = (unsigned)((int)*mean_ns + ((int)line_ns - (int)*mean_ns) / 256);
+    return *mean_ns <= RK_CVBS_SPARE_LINE_NS && ring_us >= RK_CVBS_SPARE_RING_US ? RK_CVBS_PATIENCE_US : 0u;
+}
+/* 1: too far behind, draw no picture of the next field. backlog_us: the queued lines
+ * (rk_cvbs_decode_backlog_us); `waiting` blocks of block_lines lines each follow them. What counts
+ * is the time they take to clear, not how long ago they came in: the burst after a hiccup is gone in
+ * a few ms. Three quarters of the ring full is too far in any case.
+ * 2: the queued lines alone take twice the limit. The sync does not wait for them, so drawing must
+ * stop until they are gone: whole fields left out instead of a queue that fills up. */
+static inline int rk_cvbs_behind(unsigned backlog_us, unsigned waiting, unsigned ring,
+                                 unsigned block_lines, unsigned line_ns, unsigned limit_us)
+{
+    if (backlog_us > 2u * limit_us) return 2;
+    return waiting > ring * 3u / 4u ||
+           backlog_us + (uint64_t)waiting * block_lines * (line_ns ? line_ns : 63600u) / 1000u > limit_us;
+}
 /* Colour: ACC, phase colour killer, NTSC setup (1, default) or the old colour path (0). */
 void rk_cvbs_set_acc(int on);
 int rk_cvbs_acc(void);

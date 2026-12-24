@@ -49,7 +49,11 @@ static inline uint32_t rk_fm_select_rate(unsigned choice, uint32_t caps, int bw2
 }
 
 /* Main thread only. Count transport gaps and overload, excluding RF
- * fades fenced out by the receiver. An isolated burst may recover. */
+ * fades fenced out by the receiver. The way back to Standard restarts the
+ * stream and lasts the session, so a short burst must not take it: a bad
+ * tenth of a second counts two up, a good one counts one down. That is 0.8 s
+ * without a pause, or a few seconds at half of them; under a third never. */
+#define RK_SAMPLING_STRIKES 16u
 struct rk_sampling_guard {
     uint64_t since;
     uint32_t gaps, blocks, strikes;
@@ -62,8 +66,8 @@ static inline int rk_sampling_overloaded(struct rk_sampling_guard *g, uint64_t n
     g->since = now_ms;
     g->gaps = gaps;
     g->blocks = blocks;
-    g->strikes = bad ? g->strikes + 1u : 0u;
-    return g->strikes >= 3u;
+    g->strikes = bad ? g->strikes + 2u : g->strikes ? g->strikes - 1u : 0u;
+    return g->strikes >= RK_SAMPLING_STRIKES;
 }
 #define RK_FM_4K_BLOCK_FLAG    (1u << 24)
 #define RK_FM_CAP_4K_BLOCK     (1u << 20)

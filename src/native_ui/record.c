@@ -299,7 +299,8 @@ void record_step(int analog, const char *status)
     was_analog = analog;
 
     int std_now = analog ? dvr_parse_standard(status) : DVR_STD_NONE;
-    REC_STORE(F.standard, std_now);
+    /* a recording that starts while the signal is away takes the last camera's rate */
+    if (std_now != DVR_STD_NONE || !analog) REC_STORE(F.standard, std_now);
 
     void *rm = manager_existing();
     if (rm) rate_step(rm);
