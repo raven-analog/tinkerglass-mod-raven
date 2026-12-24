@@ -83,7 +83,7 @@ static struct {
      * half a line (and by whatever the row count adds), the later one is drawn lower. */
     uint64_t vp_series;
     uint32_t par_field;
-    int      par_prev, vshift;
+    int      par_prev, vshift, par_odd, par_seen, par_first;
     uint64_t last_edge_samp; /* monotonic sample index of latest real H-sync falling edge */
     int      last_edge_valid;
     /* #21 auto standard from the field length: the time between V-sync trains, which does not
@@ -820,6 +820,7 @@ struct rk_line_rec {
     int is_pal, line_len, enable_color, bp_s0, bp_s1;
     float blank_avg, inv_video_span;
     uint64_t start;                /* stream sample index of the line's first sample */
+    int delay;                     /* the line starts this many 1/16 samples before `start` (0..15) */
     uint64_t valid;                /* real samples from here (after a gap) */
     int invert;                    /* the FM sign */
     float glob_span, sync_level, white_level;   /* the envelope when the line ended */
@@ -1082,7 +1083,7 @@ static void rk_fx_gather_tables(void)
  * already in NEON registers, avoiding a second 1,280 B pass over ccol.
  * half (rk_mixer_half): one p, q per pixel pair, the mean of its two products.
  * small: |lb| <= 16382 on this line, so |c| fits 15 bits and (c cos + 2^13) >> 14 is one SQRDMULH. */
-#define RK_FX_SMALL_PEAK 115   /* codes: 115 * 25939 / 256 * 45964 / 32768 (the FIR's L1 norm) < 16382 */
+#define RK_FX_SMALL_PEAK 112   /* codes: 112 * 25939 / 256 * 47242 / 32768 (the FIR's L1 norm) < 16382 */
 #if RK_NEON
 /* Vector g's six taps: the samples either side of the pixel's three positions (this, prev, next). */
 struct rk_comb_in { int16x8_t v[6]; };
@@ -2606,14 +2607,14 @@ struct rk_front {
 
 #if RK_NEON
 /* Whether this line's u, v surely fit 16 bits. A line of codes up to top is at most
- * top 25939 / 256 in Q12, x 45964 / 32768 (the larger FIR's L1 norm) behind the FIR: lb. The comb's
+ * top 25939 / 256 in Q12, x 47242 / 32768 (the largest FIR's L1 norm) behind the FIR: lb. The comb's
  * chroma (2 raw - prev - next) / 4 and its two low-passed products (one vector of c, s) stay
  * within that; the burst turns and scales them by |(bc2, bs2)| / 4096. 24: the roundings.
  * y + chroma = raw - blank must fit as well (rk_pq_luma_detail16). */
 static int rk_line_narrow(const struct rk_front *f, int32_t bc2, int32_t bs2, int32_t blank)
 {
     if (f->top > 127) return 0;
-    const int64_t lb = (int64_t)f->top * 25939 / 256 * 45964 / 32768 + 24;
+    const int64_t lb = (int64_t)f->top * 25939 / 256 * 47242 / 32768 + 24;
     const int64_t lim = 32700ll * 4096;
     return lb * lb * ((int64_t)bc2 * bc2 + (int64_t)bs2 * bs2) < lim * lim && lb + (blank < 0 ? -blank : blank) < 32700;
 }
@@ -2886,10 +2887,27 @@ static void rk_line_front(const struct rk_line_rec *r, struct rk_front *f, struc
         /* At 15.36 MS/s keep the original sync/porch/burst response,
          * then use the same eight MACs to compensate the luma comb's
          * roll-off. Unity DC, peak 1.20 near 2 MHz, roll off above 5 MHz.
-         * Q15 L1 norm 45964, first-difference norm 47210 including ends.
+         * Row k is row 0 delayed by k/16 sample (rk_line_rec.delay), fitted up to 4.8 MHz: within
+         * 4 % and 2 degrees of it there. rk_line_back takes the delay off the burst's phase.
+         * Q15 L1 norm at most 47242, first-difference norm 59522 including ends.
          * With |xs| <= 12970 output and NEON lerp deltas fit int16. */
-        static const int32_t detail[RK_FX_TAPS] = {
-            19386, 16136, 2021, -1945, -2396, -1991, -266, 1823
+        static const int32_t detail[16][RK_FX_TAPS] = {
+            { 19386, 16136, 2021, -1945, -2396, -1991, -266, 1823 },
+            { 17687, 17819, 2081, -1720, -2380, -2144, -426, 1851 },
+            { 16012, 19313, 2302, -1511, -2378, -2236, -625, 1891 },
+            { 14375, 20603, 2680, -1314, -2388, -2271, -857, 1940 },
+            { 12786, 21688, 3210, -1129, -2407, -2257, -1117, 1994 },
+            { 11259, 22555, 3885, -951, -2433, -2198, -1398, 2049 },
+            { 9803, 23204, 4696, -777, -2463, -2102, -1694, 2101 },
+            { 8427, 23636, 5632, -604, -2495, -1976, -1998, 2146 },
+            { 7140, 23850, 6679, -426, -2525, -1826, -2306, 2182 },
+            { 5948, 23848, 7824, -238, -2552, -1658, -2610, 2206 },
+            { 4855, 23643, 9049, -35, -2573, -1480, -2905, 2214 },
+            { 3866, 23243, 10336, 189, -2586, -1296, -3188, 2204 },
+            { 2982, 22656, 11667, 442, -2590, -1112, -3452, 2175 },
+            { 2205, 21899, 13021, 728, -2582, -933, -3695, 2125 },
+            { 1532, 20988, 14376, 1056, -2562, -762, -3913, 2053 },
+            { 962, 19937, 15713, 1431, -2529, -603, -4102, 1959 },
         };
         int j = 0;
         if (r->sample_rate_hz != 15360000u) {
@@ -2900,7 +2918,7 @@ static void rk_line_front(const struct rk_line_rec *r, struct rk_front *f, struc
             /* 128 + lo = sample 140, between porch end and first Y tap. */
             int active = j >= 128;
             int stop = !active && hi-lo > 128 ? 128 : hi-lo;
-            const int32_t *h = active ? detail : TX.taps;
+            const int32_t *h = active ? detail[r->delay] : TX.taps;
             rk_fx_fir(xs, lb + lo, j, stop, h);
             j = stop;
         }
@@ -3143,6 +3161,12 @@ static void rk_line_back(fm_cvbs_demod_t *d, const struct rk_line_rec *r, struct
         if (r->sample_rate_hz == 15360000u) {
             float c = is_pal ? 0.88326f : 0.87842f;
             float s = is_pal ? 0.46888f : 0.47790f;
+            if (r->delay) {   /* the pixels are read that much earlier than the burst */
+                const float part = TWO_PI_F * fsc / fs * (float)r->delay * (1.0f / 16.0f);
+                const float pc = fast_cosf(part), ps = fast_sinf(part), c0 = c;
+                c = c * pc - s * ps;
+                s = s * pc + c0 * ps;
+            }
             float rotated = burst_cos * c - burst_sin * s;
             burst_sin = burst_sin * c + burst_cos * s;
             burst_cos = rotated;
@@ -3452,9 +3476,14 @@ static float rk_fs_mean(uint64_t from, uint64_t to, float fallback);
  * before, in quarter field lines (+ lower, - higher, 0 the same or unknown). Half the difference
  * of the two fields' phases: each is drawn half way towards where it really is, which puts the
  * pair a full difference apart. */
+/* One misread field start moved its whole field by a quarter line and the next one back: the picture
+ * hopped. The offsets of a camera repeat (0, or + and - in turn), so they are carried on, over
+ * fields that were not drawn too. Only RK_PAR_ODD readings in a row that repeat in another way
+ * replace them. */
+#define RK_PAR_ODD 5
 static void rk_field_parity(const fm_cvbs_demod_t *d, int y)
 {
-    const int fresh = d->frames_completed == g_st.par_field + 1u;
+    const uint32_t ahead = d->frames_completed - g_st.par_field;
     g_st.par_field = d->frames_completed;
     const float line = d->nom_line_samples;
     int phi = -1;
@@ -3462,14 +3491,103 @@ static void rk_field_parity(const fm_cvbs_demod_t *d, int y)
         const float f = (float)(g_st.line_start - g_st.vp_series) / line;
         if (f < 80.0f) phi = (int)((f - (float)y) * 256.0f + 4096.5f);   /* + 16 lines: >= 0 */
     }
-    int shift = 0;
-    if (phi >= 0 && fresh && g_st.par_prev >= 0) {
+    int shift = ahead & 1u ? -g_st.vshift : g_st.vshift;
+    if (phi >= 0 && ahead == 1u && g_st.par_prev >= 0) {
         int q = phi - g_st.par_prev;                      /* 1/256 line */
         q = (q >= 0 ? q + 64 : q - 64) / 128;             /* quarter lines, half the difference */
-        if (q >= -3 && q <= 3) shift = q;
+        if (q < -3 || q > 3) q = 0;
+        g_st.par_odd = q == shift ? 0 : q == -g_st.par_seen ? g_st.par_odd + 1 : 1;
+        if (g_st.par_first || g_st.par_odd >= RK_PAR_ODD) {
+            g_st.par_first = g_st.par_odd = 0;
+            shift = q;
+        }
+        g_st.par_seen = q;
     }
     g_st.par_prev = phi;
     g_st.vshift = shift;
+}
+
+/* Where the picture stage takes a line to start. The H-sync edge itself is a whole sample, 1.8
+ * pixels of a 1440 wide picture, and noise moves it further: a straight upright edge came out as a
+ * wave that ran through the picture. A camera's lines come evenly, so the start follows the measured
+ * edges (rk_hp_edge) through a loop and is kept to 1/16 sample. The loop takes 1/8 of the error a line at first,
+ * 1/32 from two fields on, and an eighth of that squared of its rate. The sync stage does not use it:
+ * line count, field ends and the edges it reports are as before. */
+#define RK_HP_OFF  (6 << 16)     /* Q16 samples: an edge further off is noise, or the camera moved */
+#define RK_HP_PULL (3 << 15)     /* once settled no edge counts for more than this */
+#define RK_HP_MOVED 4            /* so many of them in a row: it moved */
+#define RK_HP_RATE 16384         /* 1/4 sample a line, ~250 ppm */
+#define RK_HP_REACH 8            /* samples between it and the sync stage's own start */
+static struct {
+    int64_t pos;                 /* Q16 stream samples; n 0: none */
+    int32_t rate, off, n;
+    float nom;
+    int real;                    /* the line in progress began at an H-sync edge, not on the flywheel */
+} g_hp;
+
+static void rk_hp_reset(void) { g_hp.n = 0; g_hp.rate = 0; g_hp.off = 0; g_hp.real = 0; }
+
+static void rk_hp_line(const fm_cvbs_demod_t *d, int64_t edge, int valid)
+{
+    if (g_hp.nom != d->nom_line_samples) { g_hp.nom = d->nom_line_samples; rk_hp_reset(); }
+    const int64_t due = g_hp.pos + (int64_t)(g_hp.nom * 65536.0f) + g_hp.rate;
+    if (!valid) {
+        g_hp.pos = due;
+        return;
+    }
+    int64_t err = edge - due;
+    if (g_hp.n && (err > RK_HP_OFF || err < -RK_HP_OFF) && ++g_hp.off < RK_HP_MOVED) {
+        g_hp.pos = due;
+        return;
+    }
+    if (!g_hp.n || g_hp.off >= RK_HP_MOVED) {
+        g_hp.pos = edge;
+        g_hp.off = 0;
+        g_hp.n = 1;
+        return;
+    }
+    g_hp.off = 0;
+    if (g_hp.n < 8) {
+        g_hp.pos = due + err / ++g_hp.n;
+        return;
+    }
+    if (g_hp.n < 512) g_hp.n++;
+    const int k = g_hp.n < 128 ? 3 : g_hp.n < 512 ? 4 : 5;
+    if (k > 3) err = err > RK_HP_PULL ? RK_HP_PULL : err < -RK_HP_PULL ? -RK_HP_PULL : err;
+    g_hp.pos = due + err / (1 << k);
+    int32_t rate = g_hp.rate + (int32_t)(err / (1 << (2 * k + 3)));
+    g_hp.rate = rate > RK_HP_RATE ? RK_HP_RATE : rate < -RK_HP_RATE ? -RK_HP_RATE : rate;
+}
+
+/* The middle of the H-sync edge near `edge`, Q16 samples; 0: not to be told. The sync stage finds the
+ * edge where its slow low-pass meets a level some lines old, so a bright right side of the picture, or
+ * a mean level that moves with the picture (AC coupling), shifted it: the picture bent with what it
+ * showed. Here the area under the edge is taken between this line's own sync tip and back porch. In an
+ * FM receiver such an area is a difference of two phases, so noise hardly grows with its width. */
+#define RK_HP_BIAS -0.587f          /* samples: keeps the picture where v0.1.13 had it */
+static float rk_fs_mean(uint64_t from, uint64_t to, float fallback);
+static int64_t rk_hp_edge(const fm_cvbs_demod_t *d, uint64_t edge);
+
+/* The line in progress ends: its start is now known. */
+static void rk_hp_end(const fm_cvbs_demod_t *d)
+{
+    const int64_t edge = g_hp.real ? rk_hp_edge(d, g_st.line_start) : 0;
+    rk_hp_line(d, edge, edge != 0);
+}
+
+/* The line's start for the pixel stage. High and Full have no filter that delays by a part of a
+ * sample: they take the nearest one. */
+static void rk_hp_start(struct rk_line_rec *r)
+{
+    r->start = g_st.line_start;
+    r->delay = 0;
+    if (!g_hp.n) return;
+    const int fine = r->sample_rate_hz == 15360000u;
+    const int64_t at = fine ? (g_hp.pos + 2048) >> 12 : ((g_hp.pos + 32768) >> 16) * 16;
+    const int64_t whole = (at + 15) >> 4, apart = whole - (int64_t)g_st.line_start;
+    if (whole < 0 || apart > RK_HP_REACH || apart < -RK_HP_REACH) return;
+    r->start = (uint64_t)whole;
+    r->delay = (int)(whole * 16 - at);
 }
 
 static void rk_line_begin_at(fm_cvbs_demod_t *d, int line_len)
@@ -3558,7 +3676,7 @@ static void rk_line_begin_at(fm_cvbs_demod_t *d, int line_len)
     r->blank_avg = blank_avg;
     r->inv_video_span = inv_video_span;
     r->invert = d->invert_fm;
-    r->start = g_st.line_start;
+    rk_hp_start(r);
     r->valid = g_st.hist_valid;
     if (!g_lq.mode) {
         uint64_t t = rk_tick();
@@ -3914,6 +4032,7 @@ static void rk_cvbs_skip(fm_cvbs_demod_t *d, uint32_t n)
     d->vsync_cooldown = d->vsync_cooldown > lines ? d->vsync_cooldown - lines : 0;
     d->line_len = 0;
     g_st.line_start = g_st.vp_samp;
+    rk_hp_reset();
     d->in_sync = 0;
     d->sync_int = 0.0f;
     d->sync_run = 0;
@@ -3982,6 +4101,24 @@ static float rk_fs_mean(uint64_t from, uint64_t to, float fallback)
     int32_t sum = 0;
     for (uint64_t k = k0; k < k1; k++) sum += g_fs.ring[k & (RK_FS_RING - 1u)];
     return (float)sum / (4096.0f * (float)(k1 - k0));
+}
+
+static int64_t rk_hp_edge(const fm_cvbs_demod_t *d, uint64_t edge)
+{
+    const float us = (float)d->sample_rate_hz * 1e-6f;
+    const uint32_t step = g_fs.step, side = (uint32_t)(1.05f * us / (float)step + 0.5f);
+    if (g_fs.rebase || edge < g_fs.base + (uint64_t)step * side) return 0;
+    const float tip = rk_fs_mean(edge + (uint64_t)(1.2f * us), edge + (uint64_t)(4.2f * us), 0.0f);
+    const float porch = rk_fs_mean(edge + (uint64_t)(5.2f * us), edge + (uint64_t)(8.8f * us), tip);
+    const float height = porch - tip, span = d->white_level - d->sync_level;
+    if (height < 0.02f || height < span * 0.14f || height > span * 0.6f) return 0;
+    const uint64_t from = g_fs.base + ((edge - g_fs.base) / step - side + 1u) * step;
+    const float n = (float)(2u * side * step);
+    const float at = (rk_fs_mean(from, from + 2u * side * step, tip) - tip) / height * n - 0.5f;
+    const float off = at - (float)(int32_t)(edge - from);
+    const float most = 0.3f * us;
+    if (off < -most || off > most) return 0;
+    return (int64_t)(edge << 16) + (int64_t)((off + RK_HP_BIAS * us * (1.0f / 15.36f)) * 65536.0f);
 }
 
 static void rk_fs_reset(void)
@@ -4205,8 +4342,10 @@ static void rk_fs_event(fm_cvbs_demod_t *d, int32_t thr)
                 g_st.last_edge_valid = 1;
                 d->sync_level = (float)g_fs.slev * (1.0f / 1048576.0f);
                 d->white_level = (float)g_fs.wlev * (1.0f / 1048576.0f);
+                rk_hp_end(d);
                 if (d->hsync_locked && g_st.render) rk_fs_line(d, edge);
                 g_st.line_start = edge;
+                g_hp.real = 1;
                 d->line_pos = (float)(now - edge) - fstep;    /* + step below */
                 d->cur_line++;
                 if (g_st.on && d->cur_line >= (d->detected_std == CVBS_STD_PAL ? 313 : 263)) {
@@ -4301,8 +4440,10 @@ static void rk_fs_event(fm_cvbs_demod_t *d, int32_t thr)
          * not at 1.06H, so the following line's sync/porch/burst windows stay aligned. */
         uint64_t back = d->line_pos > 0.0f ? (uint64_t)(d->line_pos + 0.5f) : 0u;
         uint64_t fly_end = (now > back && now - back > g_st.line_start) ? (now - back) : now;
+        rk_hp_end(d);
         if (g_st.render) rk_fs_line(d, fly_end);
         g_st.line_start = fly_end;
+        g_hp.real = 0;
         d->cur_line++;
         d->missed_hsync++;
         if (d->missed_hsync >= 10) {
@@ -4518,6 +4659,9 @@ void rk_cvbs_stream_begin(fm_cvbs_demod_t *d)
     g_st.par_field = 0;
     g_st.par_prev = -1;
     g_st.vshift = 0;
+    g_st.par_odd = g_st.par_seen = 0;
+    g_st.par_first = 1;             /* the first reading counts at once */
+    rk_hp_reset();
     g_st.last_edge_samp = 0;
     g_st.last_edge_valid = 0;
     g_st.std_vs_samp = 0;

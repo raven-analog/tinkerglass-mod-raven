@@ -11,7 +11,7 @@
 #ifdef RAVEN_TG_MOD
 #define RAVEN_AIRCRAFT_NAME "Raven Analog"
 #else
-#define RAVEN_AIRCRAFT_NAME "ANALOG"
+#define RAVEN_AIRCRAFT_NAME "Analog"
 #endif
 
 int stock_ui_start(const tg_host *host);

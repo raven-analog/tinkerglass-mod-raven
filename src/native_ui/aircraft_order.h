@@ -3,9 +3,9 @@
 #define RK_AIRCRAFT_ORDER_H
 
 /*
- * Select Aircraft order with both O4 rows found: O4 Pro, O4 (Lite), ANALOG,
+ * Select Aircraft order with both O4 rows found: O4 Pro, O4 (Lite), Analog,
  * then the other stock rows in their stock order. Otherwise the stock order
- * with ANALOG appended.
+ * with Analog appended.
  */
 #define RK_AIRCRAFT_ROW_PRO    0
 #define RK_AIRCRAFT_ROW_O4     1
@@ -28,7 +28,7 @@ static inline int rk_aircraft_analog_row(const struct rk_aircraft_order *order)
          : rk_aircraft_priority(order) ? RK_AIRCRAFT_ROW_ANALOG : order->count;
 }
 
-/* Return the stock index. ANALOG has no native index. */
+/* Return the stock index. Analog has no native index. */
 static inline int rk_aircraft_stock_row(const struct rk_aircraft_order *order, int row)
 {
     if (row < 0 || row >= order->count + 1 || row == rk_aircraft_analog_row(order)) return -1;

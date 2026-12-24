@@ -280,7 +280,7 @@ static struct vm_scene vm_scene_now(const struct view_menu *vm)
     sc.band = vm->m.band;
     sc.ch = vm->m.ch;
     sc.freq = vm->m.freq;
-    if (sc.bar && sc.osd_mode == RAVEN_TOPBAR_RAPID && !sc.menu) {
+    if (sc.bar && sc.osd_mode == RAVEN_TOPBAR_RAPID) {
         int raw_bar[4];
         raven_rapid_bar_lengths(vm->m.fusion_w, vm->m.fusion_lanes, vm->m.signal_pct,
                                 RAVEN_RAPID_BAR_MAX_W, raw_bar, NULL);
@@ -291,7 +291,7 @@ static struct vm_scene vm_scene_now(const struct view_menu *vm)
         sc.locked = vm->m.locked;
         sc.std = vm->m.std;
     }
-    if (sc.menu || (sc.bar && sc.osd_mode != RAVEN_TOPBAR_RAPID)) {
+    if (sc.bar && sc.osd_mode != RAVEN_TOPBAR_RAPID) {     /* the menu does not show it */
         sc.level = raven_signal_level(vm->m.dbm);
         sc.dbm = vm->m.dbm;
     }
@@ -300,6 +300,15 @@ static struct vm_scene vm_scene_now(const struct view_menu *vm)
         sc.fps_out = vm->m.fps_out;
     }
     return sc;
+}
+
+/* The model without what only the bar shows: a new value there must not redraw the menu. */
+static raven_model vm_menu_model(const raven_model *m)
+{
+    raven_model k = *m;
+    k.dbm = k.signal_pct = k.fps_feed = k.fps_out = k.rec = k.display_state = k.fusion_lanes = 0;
+    memset(k.fusion_w, 0, sizeof k.fusion_w);
+    return k;
 }
 
 static void vm_dirty_merge(unsigned *dt, unsigned *db, unsigned t, unsigned b)
@@ -339,7 +348,8 @@ static void *vm_thread(void *arg)
     int front = -1, initialized = 0;
     int bar_t = 0, bar_b = 0, nov_t = 0, nov_b = 0, mnu_t = 0, mnu_b = 0, mnu_dt = TG_UI_H;
     struct vm_scene prev_sc = {0};
-    raven_model prev_m = {0};
+    raven_model prev_m = {0};              /* as vm_menu_model leaves it */
+    int prev_rec = 0;
     raven_diag prev_d = {0};
     int ovl_inited[2] = { 0, 0 };
     unsigned dirty_t[2] = { 0, 0 }, dirty_b[2] = { 0, 0 };
@@ -363,23 +373,16 @@ static void *vm_thread(void *arg)
                         sc.freq != prev_sc.freq || sc.level != prev_sc.level || sc.dbm != prev_sc.dbm ||
                         sc.locked != prev_sc.locked || sc.std != prev_sc.std ||
                         sc.fps_feed != prev_sc.fps_feed || sc.fps_out != prev_sc.fps_out ||
-                        sc.signal_pct != prev_sc.signal_pct || m.rec != prev_m.rec ||
+                        sc.signal_pct != prev_sc.signal_pct || m.rec != prev_rec ||
                         memcmp(sc.fusion_bar, prev_sc.fusion_bar, sizeof sc.fusion_bar) != 0));
         int nov_chg = !initialized || sc.novideo != prev_sc.novideo ||
             (sc.novideo && (sc.band != prev_sc.band || sc.ch != prev_sc.ch || sc.freq != prev_sc.freq));
+        const raven_model shown_m = vm_menu_model(&m);
         int mnu_chg = !initialized || sc.menu != prev_sc.menu ||
             (sc.menu && (sc.screen != prev_sc.screen || sc.sel != prev_sc.sel || sc.cur != prev_sc.cur ||
-                         sc.scan_seq != prev_sc.scan_seq || sc.osd_mode != prev_sc.osd_mode ||
-                         sc.band != prev_sc.band || sc.ch != prev_sc.ch || sc.freq != prev_sc.freq ||
-                         sc.locked != prev_sc.locked || sc.std != prev_sc.std || sc.dbm != prev_sc.dbm ||
-                         m.std_setting != prev_m.std_setting || m.picture != prev_m.picture ||
-                         m.rf_bw != prev_m.rf_bw || m.phaselock_hz != prev_m.phaselock_hz ||
-                         m.aspect != prev_m.aspect || m.display_mode != prev_m.display_mode || m.lock_ppm != prev_m.lock_ppm || m.usb_kib != prev_m.usb_kib ||
-                         m.decode_width != prev_m.decode_width || m.sampling != prev_m.sampling ||
-                         m.smooth_scaling != prev_m.smooth_scaling ||
-                         m.deinterlace != prev_m.deinterlace || m.hires_saver != prev_m.hires_saver ||
-                         m.margin_us != prev_m.margin_us || m.display_state != prev_m.display_state ||
-                         m.scan_all != prev_m.scan_all || memcmp(&d, &prev_d, sizeof d) != 0));
+                         sc.scan_seq != prev_sc.scan_seq || sc.locked != prev_sc.locked ||
+                         memcmp(&shown_m, &prev_m, sizeof shown_m) != 0 ||
+                         (sc.screen == VM_SCR_DIAG && memcmp(&d, &prev_d, sizeof d) != 0)));
 
         uint32_t *px = vm->ui->px;
         unsigned upd_t = 0, upd_b = 0;
@@ -390,7 +393,9 @@ static void *vm_thread(void *arg)
             !sc.novideo && !prev_sc.novideo &&
             (!sc.bar || (new_mdt >= bar_b && (!prev_sc.menu || mnu_dt >= bar_b)));
 
-        if (only_bar) {
+        if (!bar_chg && !nov_chg && !mnu_chg) {
+            /* asked for, but nothing on the canvas is different */
+        } else if (only_bar) {
             int ct = bar_b > bar_t ? bar_t : new_bt, cb = bar_b > new_bb ? bar_b : new_bb;
             if (sc.bar && new_bt < ct) ct = new_bt;
             int prev_rapid = prev_sc.bar && !prev_sc.menu && !prev_sc.novideo && prev_sc.osd_mode == RAVEN_TOPBAR_RAPID;
@@ -452,7 +457,7 @@ static void *vm_thread(void *arg)
         }
 
         initialized = 1;
-        prev_sc = sc; prev_m = m; prev_d = d;
+        prev_sc = sc; prev_m = shown_m; prev_d = d; prev_rec = m.rec;
         bar_t = new_bt; bar_b = new_bb;
         nov_t = new_nt; nov_b = new_nb;
         mnu_t = new_mt; mnu_b = new_mb; mnu_dt = new_mdt;

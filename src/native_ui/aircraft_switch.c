@@ -1,5 +1,5 @@
 /*
- * aircraft_switch — add ANALOG row to DJI's Select Aircraft menu
+ * aircraft_switch — add Analog row to DJI's Select Aircraft menu
  * (Goggles 3, fw 01.00.1600 build 38460).
  * Adapted from Tinkerglass mods/analog/aircraft_switch.c (AGPL-3.0-or-later)
  * for the mod loader (tg_mod_init / tg_host) and Raven.
@@ -70,7 +70,7 @@ static int g_row = -1;
 #ifdef RAVEN_TG_MOD
 static int g_priority_menu; /* Leave DJI and Aircraft List in charge of ordering. */
 #else
-static int g_priority_menu = 1;   /* O4 Pro, O4, ANALOG first; aircraft_priority=0 turns it off */
+static int g_priority_menu = 1;   /* O4 Pro, O4, Analog first; aircraft_priority=0 turns it off */
 #endif
 static __thread int t_stock_index;
 static struct rk_aircraft_order g_order = { .o4 = -1, .pro = -1 };
@@ -206,7 +206,7 @@ static void *hook_at(void *ds, int index)
     void *tile = make_tile(ds);
     t_stock_index--;
     g_row = tile ? index : -1;
-    if (!tile) NOTE(TG_INFO, "no ANALOG row: tile not built");
+    if (!tile) NOTE(TG_INFO, "no Analog row: tile not built");
     return tile;
 }
 
@@ -232,16 +232,16 @@ static void hook_set(void *self, int index)
         return;
     }
     if (stock_ui_flying()) {
-        NOTE(TG_INFO, "ANALOG refused: aircraft is armed");
+        NOTE(TG_INFO, "Analog refused: aircraft is armed");
         stock_ui_refuse();
         g_ew.post((slot_t){ self, g_ew.dismiss }, self);
         return;
     }
     if (!request_analog()) {
-        NOTE(TG_WARN, "ANALOG pressed, but command files cannot be written");
+        NOTE(TG_WARN, "Analog pressed, but command files cannot be written");
         return;
     }
-    NOTE(TG_INFO, "ANALOG selected -> menu.cmd");
+    NOTE(TG_INFO, "Analog selected -> menu.cmd");
     g_ew.post((slot_t){ self, g_ew.dismiss }, self);
 }
 
@@ -276,7 +276,7 @@ static int install(const ew_syms_t *s)
         NOTE(TG_ERROR, "Select Aircraft hook not installed: mprotect failed");
         return 0;
     }
-    NOTE(TG_INFO, "installed: ANALOG added to Select Aircraft");
+    NOTE(TG_INFO, "installed: Analog added to Select Aircraft");
     return 1;
 }
 

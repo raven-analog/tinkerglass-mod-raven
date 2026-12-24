@@ -754,14 +754,19 @@ static void v0_marker_row(uint8_t *row, unsigned line, unsigned uv)
 }
 #endif
 
+static unsigned v0_width = V0_PANEL_W;
+
+/* 0: nothing lies over this row. 1: v0_blend is needed. More: it is, and only this many panel pixels
+ * from the left on can still show video; the rest of the picture is behind the opaque menu card. */
 static int v0_active(void *ctx, unsigned y, unsigned uv)
 {
     const struct v0_layers *l = ctx;
 #ifdef RK_N3
     if (l->marker && (y << uv) - MARK_TOP < MARK_H) return 1;
 #endif
-    return (l->osd && rk_osd_row_active(l->osd, (y << uv) / 3)) ||
-           (uv ? raven_ovl_uv_active(l->menu, y) : raven_ovl_y_active(l->menu, y));
+    if (l->osd && rk_osd_row_active(l->osd, (y << uv) / 3)) return 1;
+    if (!(uv ? raven_ovl_uv_active(l->menu, y) : raven_ovl_y_active(l->menu, y))) return 0;
+    return (int)raven_ovl_shown(l->menu, y, uv, (V0_PANEL_W + v0_width) / 2u);
 }
 
 static void v0_blend(void *ctx, unsigned y, unsigned uv, uint8_t *row)
@@ -788,8 +793,6 @@ static void v0_blend(void *ctx, unsigned y, unsigned uv, uint8_t *row)
     if (l->marker) v0_marker_row(row, y << uv, uv);
 #endif
 }
-
-static unsigned v0_width = V0_PANEL_W;
 
 /* The cubic scaler costs ~5 ms of A53 time per whole field (measured 2026-12-13, 1620 output
  * rows of 1920 bytes), all of it delay before the field reaches the screen. Whole fields are

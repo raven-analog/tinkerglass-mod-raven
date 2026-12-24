@@ -40,6 +40,8 @@ struct raven_ovl {
     uint8_t b0[RAVEN_OVL_H], b1[RAVEN_OVL_H];            /* luma row: blocks [b0, b1); equal: none */
     uint8_t c0[RAVEN_OVL_H / 2], c1[RAVEN_OVL_H / 2];    /* chroma row (960 U,V pairs) */
     uint8_t y_lit[RAVEN_OVL_H], c_lit[RAVEN_OVL_H / 2];  /* literal block counts per row (for dirty updates) */
+    uint8_t y_o0[RAVEN_OVL_H], y_o1[RAVEN_OVL_H];        /* longest run of opaque blocks [o0, o1): no video shows */
+    uint8_t c_o0[RAVEN_OVL_H / 2], c_o1[RAVEN_OVL_H / 2];
     /* per block: RAVEN_OVL_FLAT | ia << 8 | pre (luma), RAVEN_OVL_FLAT | ia << 16 | v << 8 | u
      * (chroma), else the block's byte offset in pool: luma pre[16] ia[16], chroma uv[16] ia[8];
      * RAVEN_OVL_OPAQUE on either: no ia is above 0 */
@@ -89,15 +91,43 @@ static inline void raven_px_uv(const uint32_t *p0, const uint32_t *p1, unsigned 
     *ia = (uint8_t)(255u - (asum + 2u) / 4u);
 }
 
+/* Eight pixel pairs from p on: any alpha at all, and one colour throughout. */
+static inline int raven_block_alpha(const uint32_t *p)
+{
+    uint64_t q[8];
+    memcpy(q, p, sizeof q);
+    return ((q[0] | q[1] | q[2] | q[3] | q[4] | q[5] | q[6] | q[7]) & 0xff000000ff000000u) != 0;
+}
+
+static inline int raven_block_one_colour(const uint32_t *p, uint32_t c)
+{
+    const uint64_t cc = (uint64_t)c << 32 | c;
+    uint64_t q[8];
+    memcpy(q, p, sizeof q);
+    return !((q[0] ^ cc) | (q[1] ^ cc) | (q[2] ^ cc) | (q[3] ^ cc) |
+             (q[4] ^ cc) | (q[5] ^ cc) | (q[6] ^ cc) | (q[7] ^ cc));
+}
+
+/* The blocks [l, r) of a row that hold any alpha. */
 static inline int raven_row_blank(const uint32_t *p, unsigned *l, unsigned *r)
 {
-    unsigned a = 0, b = RAVEN_OVL_W;
-    while (a < RAVEN_OVL_W && !(p[a] >> 24)) a++;
-    if (a == RAVEN_OVL_W) return 1;
-    while (b > a && !(p[b - 1u] >> 24)) b--;
+    unsigned a = 0, b = RAVEN_OVL_BLOCKS;
+    while (a < RAVEN_OVL_BLOCKS && !raven_block_alpha(p + 16u * a)) a++;
+    if (a == RAVEN_OVL_BLOCKS) return 1;
+    while (!raven_block_alpha(p + 16u * (b - 1u))) b--;
     *l = a;
     *r = b;
     return 0;
+}
+
+static inline void raven_opaque_run(const uint32_t *w, unsigned from, unsigned to, uint8_t *o0, uint8_t *o1)
+{
+    *o0 = *o1 = 0;
+    for (unsigned b = from; b < to; b++) {
+        const unsigned first = b;
+        while (b < to && (w[b] & RAVEN_OVL_OPAQUE)) b++;
+        if (b - first > (unsigned)(*o1 - *o0)) { *o0 = (uint8_t)first; *o1 = (uint8_t)b; }
+    }
 }
 
 /* Encode one 2-row pair (luma 2*cy, 2*cy+1 and chroma cy) into its dedicated pool slice. */
@@ -110,12 +140,12 @@ static inline void raven_ovl_encode_pair(struct raven_ovl *o, const uint32_t *ar
         if (o->b0[y] != o->b1[y]) o->rows--;
         o->literal -= o->y_lit[y];
         o->b0[y] = o->b1[y] = 0;
+        o->y_o0[y] = o->y_o1[y] = 0;
         o->y_lit[y] = 0;
         const uint32_t *p = argb + (size_t)y * RAVEN_OVL_W;
-        unsigned l, r;
-        if (raven_row_blank(p, &l, &r)) continue;
+        unsigned bl, br;
+        if (raven_row_blank(p, &bl, &br)) continue;
         o->rows++;
-        unsigned bl = l / 16u, br = (r + 15u) / 16u;
         o->b0[y] = (uint8_t)bl;
         o->b1[y] = (uint8_t)br;
         uint32_t last = 0;
@@ -124,6 +154,11 @@ static inline void raven_ovl_encode_pair(struct raven_ovl *o, const uint32_t *ar
             const uint64_t *p64 = (const uint64_t *)(p + 16u * b);
             if (!(p64[0] | p64[1] | p64[2] | p64[3] | p64[4] | p64[5] | p64[6] | p64[7])) {
                 o->yb[y][b] = RAVEN_OVL_FLAT | (255u << 8);
+                continue;
+            }
+            if (raven_block_one_colour(p + 16u * b, p[16u * b])) {      /* most of a card */
+                if (p[16u * b] != last) { last = p[16u * b]; raven_px_y(last, &lp, &la); }
+                o->yb[y][b] = RAVEN_OVL_FLAT | (la ? 0u : RAVEN_OVL_OPAQUE) | (uint32_t)la << 8 | lp;
                 continue;
             }
             int flat = 1;
@@ -147,9 +182,11 @@ static inline void raven_ovl_encode_pair(struct raven_ovl *o, const uint32_t *ar
                 o->literal++;
             }
         }
+        raven_opaque_run(o->yb[y], bl, br, &o->y_o0[y], &o->y_o1[y]);
     }
     o->literal -= o->c_lit[cy];
     o->c0[cy] = o->c1[cy] = 0;
+    o->c_o0[cy] = o->c_o1[cy] = 0;
     o->c_lit[cy] = 0;
     unsigned y0 = 2u * cy, y1 = y0 + 1u;
     unsigned bl = 255, br = 0;
@@ -171,6 +208,14 @@ static inline void raven_ovl_encode_pair(struct raven_ovl *o, const uint32_t *ar
         if (!((q0[0] | q0[1] | q0[2] | q0[3] | q0[4] | q0[5] | q0[6] | q0[7]) |
               (q1[0] | q1[1] | q1[2] | q1[3] | q1[4] | q1[5] | q1[6] | q1[7]))) {
             o->cb[cy][b] = RAVEN_OVL_FLAT | (255u << 16);
+            continue;
+        }
+        const uint32_t one = p0[16u * b];
+        if (raven_block_one_colour(p0 + 16u * b, one) && raven_block_one_colour(p1 + 16u * b, one)) {
+            if (!last_ok || one != last) raven_px_uv(p0, p1, 16u * b, &lu, &lv, &la);
+            last = one;
+            last_ok = 1;
+            o->cb[cy][b] = RAVEN_OVL_FLAT | (la ? 0u : RAVEN_OVL_OPAQUE) | (uint32_t)la << 16 | (uint32_t)lv << 8 | lu;
             continue;
         }
         int flat = 1;
@@ -202,6 +247,7 @@ static inline void raven_ovl_encode_pair(struct raven_ovl *o, const uint32_t *ar
             o->literal++;
         }
     }
+    raven_opaque_run(o->cb[cy], bl, br, &o->c_o0[cy], &o->c_o1[cy]);
 }
 
 /* Rebuild only dirty rows [top, bottom) incrementally without scanning/clearing outside rows. */
@@ -224,6 +270,10 @@ static inline void raven_ovl_build(struct raven_ovl *o, const uint32_t *argb, un
     memset(o->b1, 0, sizeof o->b1);
     memset(o->c0, 0, sizeof o->c0);
     memset(o->c1, 0, sizeof o->c1);
+    memset(o->y_o0, 0, sizeof o->y_o0);
+    memset(o->y_o1, 0, sizeof o->y_o1);
+    memset(o->c_o0, 0, sizeof o->c_o0);
+    memset(o->c_o1, 0, sizeof o->c_o1);
     memset(o->y_lit, 0, sizeof o->y_lit);
     memset(o->c_lit, 0, sizeof o->c_lit);
     o->rows = o->literal = 0;
@@ -238,6 +288,14 @@ static inline int raven_ovl_y_active(const struct raven_ovl *o, unsigned y)
 static inline int raven_ovl_uv_active(const struct raven_ovl *o, unsigned cy)
 {
     return o && o->rows && cy < RAVEN_OVL_H / 2u && o->c0[cy] != o->c1[cy];
+}
+
+/* Of an active row (cy with uv): how many panel pixels from the left on can show video, for a picture
+ * that ends at panel pixel `right`. What lies behind the card up to there need not be scaled. */
+static inline unsigned raven_ovl_shown(const struct raven_ovl *o, unsigned y, unsigned uv, unsigned right)
+{
+    const unsigned o0 = uv ? o->c_o0[y] : o->y_o0[y], o1 = uv ? o->c_o1[y] : o->y_o1[y];
+    return o1 > o0 && 16u * o1 >= right ? (o0 ? 16u * o0 : 16u) : RAVEN_OVL_W;
 }
 
 #ifdef __aarch64__

@@ -1,4 +1,4 @@
-/* entry — Select Aircraft -> ANALOG state machine & analog_view supervisor.
+/* entry — Select Aircraft -> Analog state machine & analog_view supervisor.
  * Adapted from Tinkerglass mods/analog/entry.h (AGPL-3.0-or-later).
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

@@ -1,5 +1,5 @@
 /*
- * entry — handles ANALOG selection in Select Aircraft and digital return.
+ * entry — handles Analog selection in Select Aircraft and digital return.
  * Launches Raven's `analog_view --video0 <demod>` under DJI's OSD.
  * Adapted from Tinkerglass mods/analog/entry.c (AGPL-3.0-or-later).
  * SPDX-License-Identifier: AGPL-3.0-or-later
