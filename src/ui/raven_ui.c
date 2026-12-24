@@ -201,8 +201,19 @@ static void card(tg_ui *ui, int x, int y, int w, int h)
     tg_ui_outline(ui, x, y, w, h, 28, 2, RV_LINE);
 }
 
+/* Set by raven_draw_moved: one bit for each row of the list page to draw again, over what stands
+ * there. 0: draw the whole page. */
+#define ROWS_HINT 0x80000000u
+#define HINT_H 76               /* the line and the text below the rows, clear of the card's edge */
+static unsigned rows_only;
+_Static_assert(RV_CARD >> 24 == 255, "a fill with the card's colour leaves nothing of the old row");
+
 static void hint(tg_ui *ui, int x, int y, int w, const char *s)
 {
+    if (rows_only) {
+        if (!(rows_only & ROWS_HINT)) return;
+        tg_ui_rect(ui, x + 32, y, w - 64, HINT_H, 0, RV_CARD);
+    }
     tg_ui_rect(ui, x + 32, y, w - 64, 2, 0, RV_LINE);
     text_c(ui, TG_FONT_SMALL, x + 40, y + 40, s, RV_MUTED);
 }
@@ -218,12 +229,23 @@ static void header(tg_ui *ui, const raven_model *m, int x, int y, int w)
     text_r(ui, TG_FONT_TITLE, x + w - 76, cy, name, RV_TEXT);
 }
 
+/* ---- menu card geometry (right third: the video stays visible on the left) ---------- */
+#define MENU_X 1196
+#define MENU_Y 96
+#define MENU_W 660
+#define ROW_H    84
+#define LIST_Y (MENU_Y + 132)   /* the first row of a list page */
+
+static int row_due(int y) { return !rows_only || rows_only >> (y - LIST_Y) / ROW_H & 1u; }
+
 /* a list row: label left, value right (choice: ‹ value ›, link: value ›) */
 enum { ROW_PLAIN, ROW_CHOICE, ROW_LINK };
 static void row(tg_ui *ui, int x, int y, int w, int h, const char *label, const char *value,
                 int kind, int selected, uint32_t value_colour)
 {
     int cy = y + h / 2;
+    if (!row_due(y)) return;
+    if (rows_only) tg_ui_rect(ui, x + 16, y, w - 32, h, 0, RV_CARD);
     if (selected) {
         tg_ui_rect(ui, x + 16, y + 4, w - 32, h - 8, 14, RV_ROW_SEL);
         tg_ui_rect(ui, x + 16, y + 16, 6, h - 32, 3, RV_RED);
@@ -246,11 +268,17 @@ static void row(tg_ui *ui, int x, int y, int w, int h, const char *label, const 
     }
 }
 
-/* ---- menu card geometry (right third: the video stays visible on the left) ---------- */
-#define MENU_X 1196
-#define MENU_Y 96
-#define MENU_W 660
-#define ROW_H    84
+/* The card of a list page, down to its first row; without a title the current channel stands there. */
+static void list_top(tg_ui *ui, const raven_model *m, int h, const char *title)
+{
+    if (rows_only) return;
+    card(ui, MENU_X, MENU_Y, MENU_W, h);
+    if (title) {
+        draw_logo(ui, MENU_X + 40, MENU_Y + 34, 64);
+        text_r(ui, TG_FONT_STRONG, MENU_X + MENU_W - 44, MENU_Y + 66, title, RV_MUTED);
+    } else header(ui, m, MENU_X, MENU_Y, MENU_W);
+    tg_ui_rect(ui, MENU_X + 32, LIST_Y - 2, MENU_W - 64, 2, 0, RV_LINE);
+}
 
 static int best_entry(const raven_model *m)
 {
@@ -281,18 +309,17 @@ void raven_menu_rows(int *top, int *bottom)
 
 void raven_draw_menu(tg_ui *ui, const raven_model *m, int sel)
 {
-    int h = MENU_H;
-    card(ui, MENU_X, MENU_Y, MENU_W, h);
-    header(ui, m, MENU_X, MENU_Y, MENU_W);
-    int y = MENU_Y + 132;
-    tg_ui_rect(ui, MENU_X + 32, y - 2, MENU_W - 64, 2, 0, RV_LINE);
+    int y = LIST_Y;
+    list_top(ui, m, MENU_H, NULL);
     char v[48], name[4];
     static const char *const names[RAVEN_ROW_COUNT] = {
         "Channel", "Band", "Scan", "Best signal", "OSD Mode", "Receiver", "Exit digital",
     };
     for (int r = 0; r < RAVEN_ROW_COUNT; r++, y += ROW_H) {
         int s = r == sel;
-        if (m->disabled & (1u << r)) {
+        if (!row_due(y)) continue;
+        if (m->disabled & (1u << r)) {             /* looks the same selected or not */
+            if (rows_only) continue;
             int cy = y + ROW_H / 2;
             text_c(ui, TG_FONT_BODY, MENU_X + 48, cy, names[r], RV_FAINT);
             text_r(ui, TG_FONT_SMALL, MENU_X + MENU_W - 44, cy, "Soon", RV_FAINT);
@@ -358,12 +385,8 @@ void raven_receiver_rows(int *top, int *bottom)
 
 void raven_draw_receiver(tg_ui *ui, const raven_model *m, int sel)
 {
-    int h = RX_H;
-    card(ui, MENU_X, MENU_Y, MENU_W, h);
-    draw_logo(ui, MENU_X + 40, MENU_Y + 34, 64);
-    text_r(ui, TG_FONT_STRONG, MENU_X + MENU_W - 44, MENU_Y + 66, "Receiver", RV_MUTED);
-    int y = MENU_Y + 132;
-    tg_ui_rect(ui, MENU_X + 32, y - 2, MENU_W - 64, 2, 0, RV_LINE);
+    int y = LIST_Y;
+    list_top(ui, m, RX_H, "Receiver");
     const char *std = m->std_setting == 1 ? "NTSC" : m->std_setting == 2 ? "PAL" : "Auto";
     row(ui, MENU_X, y, MENU_W, ROW_H, "Video standard", std, ROW_CHOICE, sel == RAVEN_RX_STD, RV_TEXT); y += ROW_H;
     row(ui, MENU_X, y, MENU_W, ROW_H, "Picture",
@@ -396,13 +419,20 @@ void raven_draw_receiver(tg_ui *ui, const raven_model *m, int sel)
 }
 
 #ifndef RK_N3
+static const char *experimental_hint(const raven_model *m, int sel)
+{
+    const int detail960 = m->decode_width == 960 && !m->sampling;
+    return (sel == RAVEN_EXP_DEINTERLACE || sel == RAVEN_EXP_SMOOTH) ?
+         (detail960 ? "Included in 960 px Detail" : "Needs a restart of Analog") : sel == RAVEN_EXP_SAMPLING ?
+         (!m->rf_bw ? "High and Full require 20 MHz" : "Needs a restart of Analog") :
+         sel == RAVEN_EXP_HIRES ? (m->decode_width < 1280 ? "For 1280 px and up" : "Needs a restart of Analog") :
+         sel == RAVEN_EXP_RESOLUTION ? "Needs a restart of Analog" : "‹ › change   BACK receiver";
+}
+
 void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel)
 {
-    card(ui, MENU_X, MENU_Y, MENU_W, 132 + RAVEN_EXP_COUNT * ROW_H + 24 + 80);
-    draw_logo(ui, MENU_X + 40, MENU_Y + 34, 64);
-    text_r(ui, TG_FONT_STRONG, MENU_X + MENU_W - 44, MENU_Y + 66, "Experimental", RV_MUTED);
-    int y = MENU_Y + 132;
-    tg_ui_rect(ui, MENU_X + 32, y - 2, MENU_W - 64, 2, 0, RV_LINE);
+    int y = LIST_Y;
+    list_top(ui, m, 132 + RAVEN_EXP_COUNT * ROW_H + 24 + 80, "Experimental");
     char ppm[16];
     snprintf(ppm, sizeof ppm, "%d ppm", m->lock_ppm);
     row(ui, MENU_X, y, MENU_W, ROW_H, "Sync trim", ppm,          /* PhaseLock only */
@@ -432,13 +462,34 @@ void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel)
         ROW_CHOICE, sel == RAVEN_EXP_DEINTERLACE, detail960 ? RV_MUTED : RV_TEXT); y += ROW_H;
     row(ui, MENU_X, y, MENU_W, ROW_H, "Smooth Scaling", (detail960 || m->smooth_scaling) ? "On" : "Off",
         ROW_CHOICE, sel == RAVEN_EXP_SMOOTH, detail960 ? RV_MUTED : RV_TEXT); y += ROW_H;
-    hint(ui, MENU_X, y + 24, MENU_W, (sel == RAVEN_EXP_DEINTERLACE || sel == RAVEN_EXP_SMOOTH) ?
-         (detail960 ? "Included in 960 px Detail" : "Needs a restart of Analog") : sel == RAVEN_EXP_SAMPLING ?
-         (!m->rf_bw ? "High and Full require 20 MHz" : "Needs a restart of Analog") :
-         sel == RAVEN_EXP_HIRES ? (m->decode_width < 1280 ? "For 1280 px and up" : "Needs a restart of Analog") :
-         sel == RAVEN_EXP_RESOLUTION ? "Needs a restart of Analog" : "‹ › change   BACK receiver");
+    hint(ui, MENU_X, y + 24, MENU_W, experimental_hint(m, sel));
 }
 #endif
+
+int raven_draw_moved(tg_ui *ui, const raven_model *m, int page, int from, int to, int *top, int *bottom)
+{
+    void (*draw)(tg_ui *, const raven_model *, int) = raven_draw_menu;
+    int n = RAVEN_ROW_COUNT, foot = 0;
+#ifdef RK_N3
+    if (page != RAVEN_PAGE_MENU) return 0;   /* the receiver's Display row cannot be selected: rows and choices differ */
+#else
+    if (page == RAVEN_PAGE_RECEIVER) {
+        draw = raven_draw_receiver;
+        n = RAVEN_RX_COUNT;
+    } else if (page == RAVEN_PAGE_EXPERIMENTAL) {
+        draw = raven_draw_experimental;
+        n = RAVEN_EXP_COUNT;
+        foot = strcmp(experimental_hint(m, from), experimental_hint(m, to)) != 0;
+    }
+#endif
+    if (from < 0 || to < 0 || from >= n || to >= n) return 0;
+    rows_only = 1u << from | 1u << to | (foot ? ROWS_HINT : 0u);
+    draw(ui, m, to);
+    rows_only = 0;
+    *top = LIST_Y + (from < to ? from : to) * ROW_H;
+    *bottom = foot ? LIST_Y + n * ROW_H + 24 + HINT_H : LIST_Y + ((from > to ? from : to) + 1) * ROW_H;
+    return 1;
+}
 
 /* ---- diagnostics ----------------------------------------------------------------------- */
 static void diag_row(tg_ui *ui, int y, const char *label, const char *value, uint32_t vc)

@@ -3394,6 +3394,7 @@ static void write_status(void)
         p = p_str(p, "\npq_snr_cdb="); p = p_s64(p, (s64)rk_cvbs_pq_snr_cdb());
         p = p_str(p, "\npq_clicks="); p = p_u64(p, (u64)rk_cvbs_pq_clicks());
         p = p_str(p, "\nchroma_pct="); p = p_u64(p, (u64)rk_cvbs_chroma_pct());
+        p = p_str(p, "\ndark_noise="); p = p_u64(p, (u64)rk_cvbs_dark_noise());
     }
     st_demod_us = 0;
     p = p_str(p, "\nscan=");
@@ -3738,6 +3739,10 @@ static void load_config_files(void)
     scpy(path, g_ipc_dir); scat(path, "/pq_core");
     n = read_file(path, t, sizeof(t) - 1);
     if (n > 0) { t[n] = 0; rk_cvbs_set_pq_core(parse_u32(t, NULL)); }
+    /* less colour grain in dark areas (Picture Auto): 1 (G3 default) or 0 */
+    scpy(path, g_ipc_dir); scat(path, "/dark_colour");
+    n = read_file(path, t, sizeof(t) - 1);
+    if (n > 0) { t[n] = 0; rk_cvbs_set_dark_colour(parse_u32(t, NULL) != 0); }
     scpy(path, g_ipc_dir); scat(path, "/ntsc_setup");
     n = read_file(path, t, sizeof(t) - 1);
     if (n > 0) {

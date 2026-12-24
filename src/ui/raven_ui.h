@@ -147,6 +147,10 @@ void raven_grid_rows(const raven_model *m, int *top, int *bottom);
 void raven_draw_receiver(tg_ui *ui, const raven_model *m, int sel);
 void raven_receiver_rows(int *top, int *bottom);
 void raven_draw_experimental(tg_ui *ui, const raven_model *m, int sel);   /* within the receiver rows */
+/* Only the selection moved on a list page that stands on the canvas: draw those rows again and give
+ * the canvas rows that changed. 0: not possible, draw the whole page. */
+enum { RAVEN_PAGE_MENU, RAVEN_PAGE_RECEIVER, RAVEN_PAGE_EXPERIMENTAL };
+int raven_draw_moved(tg_ui *ui, const raven_model *m, int page, int from, int to, int *top, int *bottom);
 void raven_draw_diag(tg_ui *ui, const raven_model *m, const raven_diag *d);
 void raven_draw_about(tg_ui *ui, const char *version);
 void raven_about_rows(int *top, int *bottom);

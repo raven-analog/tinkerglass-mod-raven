@@ -643,8 +643,9 @@ struct v0_bilinear_rows {
     uint32_t gen;
     unsigned level;                 /* v0_pq_level when this field began */
     const uint8_t *src_base;
-    /* one byte per panel row, or NULL: the side bars of that row already stand in dst. Only for a
-     * caller that is dst's one writer and clears them for a new dst or width. */
+    /* one byte per panel row, or NULL: 1 when the side bars of that row already stand in dst, 2 when
+     * they are in memory too (v0_flush_rows). Only for a caller that is dst's one writer and clears
+     * them for a new dst or width. */
     uint8_t *bars;
 };
 

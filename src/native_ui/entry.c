@@ -33,7 +33,7 @@
 static const tg_host *H;
 static char g_dir[192], g_data[192], g_cfg_path[192];
 static char g_enter[224], g_menu[224], g_leave[224], g_flying[224];
-static char g_lock[224], g_status[224], g_stop[224], g_view[300], g_out[224], g_launch[224];
+static char g_lock[224], g_status[224], g_stop[224], g_view[300], g_out[224], g_launch[224], g_panel[224];
 
 static long read_file(const char *path, char *buf, size_t n)
 {
@@ -215,6 +215,7 @@ static void stock_ui_step(void)
     }
     if (on) (void)read_file(RK_ANALOG_IPC "/analog.status", std_status, sizeof std_status);
     stock_ui_set(on, connecting, msg);
+    record_panel_locked(on && access(g_panel, F_OK) == 0);
     record_step(on, std_status);
 }
 
@@ -248,6 +249,7 @@ int analog_entry_start(const tg_host *host, const char *run_dir)
     snprintf(g_status, sizeof g_status, "%s/view.status", g_dir);
     snprintf(g_stop, sizeof g_stop, "%s/stop.req", g_dir);
     snprintf(g_out, sizeof g_out, "%s/analog_view.log", g_dir);
+    snprintf(g_panel, sizeof g_panel, "%s/panel.locked", g_dir);
 #ifdef RAVEN_TG_MOD
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
 #else

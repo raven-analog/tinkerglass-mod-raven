@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "bgrec_cache.h"
+#include "capture.h"
 #include "dvr_timing.h"
 #include "record.h"
 #include "stock_ui.h"
@@ -69,6 +70,7 @@ static char g_note[256];
 static struct {
     int64_t pending;
     int standard;
+    int panel_locked;
 } F;
 
 static int64_t rec_now_ms(void)
@@ -227,6 +229,42 @@ static void rate_step(void *rm)
     pthread_mutex_unlock(&g_rate);
 }
 
+/* Under g_rate: the capture may take every refresh. At first too: a session that ended while
+ * recording left it so. */
+static int g_full = 1;
+static int g_full_pause;
+
+/* Under g_rate, just before DJI's start: DJI's capture skips every second refresh without an aircraft
+ * (capture.c). Take them all while the panel and the recorder run at the camera's rate. */
+static void capture_start(void *rm, int standard)
+{
+    if (standard == DVR_STD_NONE || !REC_LOAD(F.panel_locked) || rate_known(rm) || !dvr_is_ours_rate(P.num, P.den)) return;
+    int r = capture_full(1);
+    g_full = 1;
+    g_full_pause = 0;
+    TG_LOG(H, r < 0 ? TG_WARN : TG_INFO, r < 0 ? "recording: every second refresh, DJI's capture is unchanged (%d)" :
+           "recording: every refresh (%d)", r);
+}
+
+/* DJI's own code back: recorder idle, analog off, or the panel no longer at the camera's rate. */
+static void capture_step(void *rm, int analog)
+{
+    if (!P.get || !P.set) return;
+    int s = state_of(rm);
+    pthread_mutex_lock(&g_rate);
+    if (g_full_pause > 0) g_full_pause--;
+    else if (g_full && (!analog || !REC_LOAD(F.panel_locked) || (s == IDLE && !REC_LOAD(F.pending)))) {
+        int r = capture_full(0);
+        if (r == CAPTURE_LATER) g_full_pause = REC_RATE_PAUSE;
+        else g_full = 0;
+        if (r == CAPTURE_CHANGED) TG_LOG(H, TG_INFO, "recording: DJI's capture as it was");
+        if (r == CAPTURE_UNKNOWN) TG_LOG(H, TG_WARN, "recording: unknown capture library, the DVR takes every second refresh");
+    }
+    pthread_mutex_unlock(&g_rate);
+}
+
+void record_panel_locked(int locked) { REC_STORE(F.panel_locked, locked); }
+
 static int record_wanted(int trigger, int long_press, int running)
 {
     if (long_press) return -1;
@@ -248,6 +286,7 @@ int record_press(int trigger, int long_press)
         int std_now = REC_LOAD(F.standard);
         P.known = 0;
         rate_change(rm, 1, std_now, s == IDLE, 1);
+        if (s == IDLE) capture_start(rm, std_now);
         pthread_mutex_unlock(&g_rate);
     }
     int r = want ? R.start(rm) : R.stop(rm);
@@ -304,6 +343,7 @@ void record_step(int analog, const char *status)
 
     void *rm = manager_existing();
     if (rm) rate_step(rm);
+    capture_step(rm, analog);
 
     if (analog || !g_ours) return;
     g_ours = 0;

@@ -20,6 +20,8 @@ Native DJI UI hooks (tinkerglass/twotoz_analog/native_ui/*), VIDEO0 HAL plane se
 (tinkerglass/twotoz_analog/video0_plane.h), and on-device Sparrow2 loader
 (tinkerglass/twotoz_analog/sparrow_load.h) are adapted from Tinkerglass
 mods/analog/ and device/core/display/bgsupp.h.
+The DVR's full capture rate (native_ui/capture.c, capture.h and its use in record.c) follows
+tinkerglass-org/tinkerglass-mod-analog, commit bae86d2 (AGPL-3.0-or-later, by MacieGx and contributors).
 The IQ8X4 path-mode alignment
 (rk_cal_align in s2/rk_s2_hook.c) and the IQ8X4 capture facts (stock dump word with mask 0x0f,
 record layout, stock-written ring areas) come from tinkerglass-org/tinkerglass

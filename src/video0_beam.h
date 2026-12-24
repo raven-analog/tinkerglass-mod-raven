@@ -249,6 +249,9 @@ struct v0_beam_state {
     int32_t last_missed_us;
     const struct rk_nv12_frame *frames; /* shared NV12 slots for zero-copy beam reads */
     struct v0_bilinear_rows scale_cache[2]; /* persistent horizontal cache across stripes of one field */
+    uint8_t bars[2][V0_PANEL_H];        /* rows of bars_dst whose side bars stand, at bars_width */
+    const uint8_t *bars_dst;            /* NULL: a buffer this worker has not written yet */
+    unsigned bars_width;
     uint64_t stage_mid_us;              /* when the staged field's middle row was decoded */
     uint32_t staged_slot, staged_gen;   /* the source field the worker itself pushed last (slot 0 = none) */
     /* Dedicated RT worker state (zero OSD/menu stalls on incoming stripes) */
@@ -537,6 +540,8 @@ static void v0_beam_start_mode(struct v0_beam_state *beam, unsigned fixed_height
     rk_beam_set_margin(&beam->pacer, margin_us);
     v0_bilinear_rows_reset(&beam->scale_cache[0]);
     v0_bilinear_rows_reset(&beam->scale_cache[1]);
+    beam->scale_cache[0].bars = beam->bars[0];
+    beam->scale_cache[1].bars = beam->bars[1];
     v0_bilinear_map_init(&v0_bilinear_filter_g, v0_width);
     beam->panel_sync_allowed = 0;
 
@@ -699,18 +704,6 @@ static int v0_beam_send_panel_cmd(struct v0_beam_state *beam, struct rk_beam_rin
     return 1;
 }
 
-static void v0_beam_flush(const uint8_t *plane, unsigned stride, unsigned first, unsigned end)
-{
-#if defined(__aarch64__)
-    for (unsigned row = first; row < end; row++)
-        for (unsigned x = 0; x < V0_PANEL_W; x += 64u)
-            __asm__ volatile("dc cvac, %0" :: "r"(plane + (size_t)row * stride + x) : "memory");
-    __asm__ volatile("dsb sy" ::: "memory");
-#else
-    (void)plane; (void)stride; (void)first; (void)end;
-#endif
-}
-
 static int v0_beam_scale_stripe(struct v0_beam_state *beam, struct rk_beam_ring *ring,
                                 v0_buf_t *dst, uint32_t field, uint16_t slot, uint32_t sgen,
                                 unsigned height, unsigned end, int32_t vshift,
@@ -728,6 +721,12 @@ static int v0_beam_scale_stripe(struct v0_beam_state *beam, struct rk_beam_ring 
     }
     const struct rk_nv12_pixels *px = &beam->frames[slot - 1u].pixels;
     v0_vshift = vshift;
+    /* This worker is the one writer of the buffer it holds, so side bars it wrote stay. */
+    if (beam->bars_dst != dst->y || beam->bars_width != v0_width) {
+        beam->bars_dst = dst->y;
+        beam->bars_width = v0_width;
+        memset(beam->bars, 0, sizeof(beam->bars));
+    }
     /* Bilinear at both bandwidths: under half the cubic scaler's work, and every
      * microsecond here comes out of the stripe's scanout margin. The ready rows are the
      * cubic ones, which include every row the bilinear filter reads. */
@@ -736,11 +735,11 @@ static int v0_beam_scale_stripe(struct v0_beam_state *beam, struct rk_beam_ring 
                                        dst->y, dst->uv, dst->stride, beam->scale_cache, field);
     __atomic_store_n(&ring->reader_slot, 0u, __ATOMIC_SEQ_CST);
     if (ready_y > from_y) {
-        v0_beam_flush(dst->y, dst->stride, from_y, ready_y);
+        v0_flush_rows(dst->y, dst->stride, from_y, ready_y, beam->bars[0]);
         beam->rendered_y = ready_y;
     }
     if (ready_uv > from_uv) {
-        v0_beam_flush(dst->uv, dst->stride, from_uv, ready_uv);
+        v0_flush_rows(dst->uv, dst->stride, from_uv, ready_uv, beam->bars[1]);
         beam->rendered_uv = ready_uv;
     }
     return 1;
@@ -894,6 +893,7 @@ static void v0_beam_stage_stripe(struct v0_beam_state *beam, struct rk_beam_ring
     if (!row) {
         v0_beam_release_stage(beam);
         beam->stage = v0_borrow_free_buf();
+        beam->bars_dst = NULL;
         beam->field = field;
         beam->next_row = 0u;
         beam->rendered_y = 0u;
@@ -1159,6 +1159,7 @@ static void v0_beam_update(struct v0_beam_state *beam, struct rk_beam_ring *ring
             if (!row) {
                 v0_beam_release_stage(beam);
                 beam->stage = v0_borrow_free_buf();
+                beam->bars_dst = NULL;
                 beam->field = field;
                 beam->next_row = 0u;
                 beam->rendered_y = 0u;

@@ -311,6 +311,17 @@ static raven_model vm_menu_model(const raven_model *m)
     return k;
 }
 
+/* Between these two scenes only the selection on one list page moved: draw just its rows. */
+static int vm_draw_moved(tg_ui *ui, const raven_model *m, const struct vm_scene *a, const struct vm_scene *b,
+                         int *top, int *bottom)
+{
+    if (!a->menu || !b->menu || a->screen != b->screen || a->scan_seq != b->scan_seq || a->locked != b->locked) return 0;
+    const int menu = b->screen == VM_SCR_MENU;
+    if (!menu && b->screen != VM_SCR_RX && b->screen != VM_SCR_EXP) return 0;
+    return raven_draw_moved(ui, m, menu ? RAVEN_PAGE_MENU : b->screen == VM_SCR_RX ? RAVEN_PAGE_RECEIVER : RAVEN_PAGE_EXPERIMENTAL,
+                            menu ? a->sel : a->cur, menu ? b->sel : b->cur, top, bottom);
+}
+
 static void vm_dirty_merge(unsigned *dt, unsigned *db, unsigned t, unsigned b)
 {
     if (t >= b) return;
@@ -378,10 +389,11 @@ static void *vm_thread(void *arg)
         int nov_chg = !initialized || sc.novideo != prev_sc.novideo ||
             (sc.novideo && (sc.band != prev_sc.band || sc.ch != prev_sc.ch || sc.freq != prev_sc.freq));
         const raven_model shown_m = vm_menu_model(&m);
+        const int same_m = memcmp(&shown_m, &prev_m, sizeof shown_m) == 0;
         int mnu_chg = !initialized || sc.menu != prev_sc.menu ||
             (sc.menu && (sc.screen != prev_sc.screen || sc.sel != prev_sc.sel || sc.cur != prev_sc.cur ||
                          sc.scan_seq != prev_sc.scan_seq || sc.locked != prev_sc.locked ||
-                         memcmp(&shown_m, &prev_m, sizeof shown_m) != 0 ||
+                         !same_m ||
                          (sc.screen == VM_SCR_DIAG && memcmp(&d, &prev_d, sizeof d) != 0)));
 
         uint32_t *px = vm->ui->px;
@@ -393,8 +405,12 @@ static void *vm_thread(void *arg)
             !sc.novideo && !prev_sc.novideo &&
             (!sc.bar || (new_mdt >= bar_b && (!prev_sc.menu || mnu_dt >= bar_b)));
 
+        int moved_t = 0, moved_b = 0;
         if (!bar_chg && !nov_chg && !mnu_chg) {
             /* asked for, but nothing on the canvas is different */
+        } else if (only_mnu && same_m && vm_draw_moved(vm->ui, &m, &prev_sc, &sc, &moved_t, &moved_b)) {
+            upd_t = (unsigned)moved_t;
+            upd_b = (unsigned)moved_b;
         } else if (only_bar) {
             int ct = bar_b > bar_t ? bar_t : new_bt, cb = bar_b > new_bb ? bar_b : new_bb;
             if (sc.bar && new_bt < ct) ct = new_bt;

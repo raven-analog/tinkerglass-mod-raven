@@ -11,6 +11,7 @@
 
 void record_start(const tg_host *host);
 void record_step(int analog, const char *status);
+void record_panel_locked(int locked);   /* the panel runs at the camera's rate (PhaseLock) */
 int record_runs(void);
 int record_press(int trigger, int long_press);
 void record_invalidate_bg_cache(void);

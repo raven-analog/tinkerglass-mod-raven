@@ -884,6 +884,30 @@ static void v0_scale_nv12_span_cached(const uint8_t *base_y, const uint8_t *base
     v0_menu_drop();
 }
 
+#ifndef V0_CLEAN_LINE
+#if defined(__aarch64__)
+#define V0_CLEAN_LINE(p) __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory")
+#define V0_CLEAN_DONE()  __asm__ volatile("dsb sy" ::: "memory")
+#else
+#define V0_CLEAN_LINE(p) (void)(p)
+#define V0_CLEAN_DONE()  (void)0
+#endif
+#endif
+
+/* Write rows back to memory for the display. `bars`: see v0_bilinear_rows; side bars that are in
+ * memory already are left out. */
+static void v0_flush_rows(const uint8_t *plane, unsigned stride, unsigned first, unsigned end, uint8_t *bars)
+{
+    const unsigned pad = (V0_PANEL_W - v0_width) / 2u;
+    for (unsigned row = first; row < end; row++) {
+        const unsigned skip = bars && bars[row] == 2u ? pad : 0u;
+        for (unsigned x = skip & ~63u; x < V0_PANEL_W - skip; x += 64u)
+            V0_CLEAN_LINE(plane + (size_t)row * stride + x);
+        if (bars && bars[row]) bars[row] = 2u;
+    }
+    V0_CLEAN_DONE();
+}
+
 static struct v0_bilinear_map v0_bilinear_filter_g;
 
 /* G3: bilinear at 10 MHz too, as at 20 MHz. It takes under half the cubic scaler's work (ARM-emulated).

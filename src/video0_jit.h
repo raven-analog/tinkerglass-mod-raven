@@ -85,18 +85,6 @@ struct v0_jit_state {
     uint32_t last_fwd_seq;
 };
 
-static void v0_jit_flush(const uint8_t *plane, unsigned stride, unsigned first, unsigned end)
-{
-#if defined(__aarch64__)
-    for (unsigned row = first; row < end; row++)
-        for (unsigned x = 0; x < V0_PANEL_W; x += 64u)
-            __asm__ volatile("dc cvac, %0" :: "r"(plane + (size_t)row * stride + x) : "memory");
-    __asm__ volatile("dsb sy" ::: "memory");
-#else
-    (void)plane; (void)stride; (void)first; (void)end;
-#endif
-}
-
 /* Read-only stock ~100 Hz VSync observer thread. Never modifies panel timing, PLL, or OLED output. */
 static void *v0_jit_clock_thread(void *arg)
 {
@@ -339,8 +327,8 @@ static int v0_jit_render_band(struct v0_jit_state *jit, struct rk_jit_ring *ring
     }
     __atomic_store_n(&ring->reader_slot, 0u, __ATOMIC_SEQ_CST);
 
-    if (bot_y > top_y) v0_jit_flush(jit->front->y, jit->front->stride, top_y, bot_y);
-    if (bot_uv > top_uv) v0_jit_flush(jit->front->uv, jit->front->stride, top_uv, bot_uv);
+    if (bot_y > top_y) v0_flush_rows(jit->front->y, jit->front->stride, top_y, bot_y, jit->bars[0]);
+    if (bot_uv > top_uv) v0_flush_rows(jit->front->uv, jit->front->stride, top_uv, bot_uv, jit->bars[1]);
 
     uint64_t t1 = v0_now_us();
     uint32_t dur = (t1 > t0) ? (uint32_t)(t1 - t0) : 1u;

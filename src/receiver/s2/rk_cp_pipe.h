@@ -90,9 +90,10 @@ extern const uint8_t quad_angle[];
 #define RK_CP_JOB_LEN ((uint32_t)sizeof(struct rk_cp_job))
 
 static struct {
-    struct { uint8_t *fm; uint32_t count, slot, request; } job[RK_CP_SLOTS];   /* FM destination, samples */
+    struct { uint8_t *fm; uint32_t count, slot, request, carry; } job[RK_CP_SLOTS];   /* FM destination, samples */
     uint32_t head, pending;   /* handed over, phase not taken yet: job[head] is the oldest */
-    uint32_t next_slot, previous, reset;
+    uint32_t next_slot, reset;
+    uint32_t last[2];         /* phase: the previous word, and its remainder (quad_phase_carry) */
 #if RK_SMARTDEMOD_MODE
     struct rk_smartdemod_state sd;
 #endif
@@ -103,7 +104,7 @@ static inline void rk_cp_begin(void)
 {
     g_cp.head = g_cp.pending = 0;
     g_cp.next_slot = 0;
-    g_cp.previous = 0;
+    g_cp.last[0] = g_cp.last[1] = 0;
     g_cp.reset = 1;
 #if RK_SMARTDEMOD_MODE
     rk_smartdemod_reset(&g_cp.sd);
@@ -129,17 +130,42 @@ static inline int rk_cp_wait(struct rk_cp_job *box, uint32_t request)
     }
 }
 
-/* A chunk's phase, from its output slot into its FM destination. */
-static inline void rk_cp_phase(uint8_t *fm, uint32_t count, uint32_t slot)
+/* The shift for quad_phase_carry over this chunk, from the power of 32 of its samples: the strongest
+ * of them fills the table. 0: weak or uneven (a fade, the noise near the limit), so each sample
+ * needs its own scale. */
+static inline unsigned rk_cp_scale(const uint32_t *iq, uint32_t count)
+{
+    uint32_t top = 0, mean = 0, step = count / 32u;
+    if (!step || (count & 3u)) return 0u;
+    for (unsigned k = 0; k < 32u; ++k, iq += step) {
+        int32_t i = (int16_t)*iq, q = (int16_t)(*iq >> 16);
+        uint32_t power = (uint32_t)(i * i) + (uint32_t)(q * q);
+        mean += power >> 5;
+        if (power > top) top = power;
+    }
+    if (mean < 2048u || top >= 1u << 29 || top * 2u > mean * 3u) return 0u;
+    return 27u - (unsigned)__builtin_clz(top - (top >> 5));
+}
+
+/* A chunk's phase, from its output slot into its FM destination. carry: Standard. High and Full
+ * have no time to spare for it. */
+static inline void rk_cp_phase(uint8_t *fm, uint32_t count, uint32_t slot, uint32_t carry)
 {
     uint32_t c0 = RK_CP_CYCLES();
     uintptr_t out = RK_CP_OUT + slot * RK_CP_SLOT_BYTES;
     RK_CP_INV(out, count * 4u);
 #if RK_SMARTDEMOD_MODE
     rk_smartdemod_run((const uint32_t *)out, fm, count, &g_cp.sd, quad_angle, RK_SMARTDEMOD_MODE);
-    g_cp.previous = g_cp.sd.previous;
+    g_cp.last[0] = g_cp.sd.previous;
+    (void)carry;
 #else
-    quad_iq16_phase((const uint32_t *)out, fm, count, &g_cp.previous);
+    unsigned shift = carry ? rk_cp_scale((const uint32_t *)out, count) : 0u;
+    if (shift) {
+        quad_phase_carry((const uint32_t *)out, fm, count, g_cp.last, shift);
+    } else {
+        quad_iq16_phase((const uint32_t *)out, fm, count, g_cp.last);
+        g_cp.last[1] = 0;
+    }
 #endif
     RK_CP_NOTE(RK_CP_D_AP_PHASE_LAST, RK_CP_D_AP_PHASE_MAX, RK_CP_CYCLES() - c0);
 }
@@ -181,6 +207,7 @@ static inline int rk_cp_submit(uint32_t ring, unsigned ring_n, unsigned *positio
     uint32_t at = (g_cp.head + g_cp.pending++) % RK_CP_SLOTS;
     g_cp.job[at].fm = fm; g_cp.job[at].count = count;
     g_cp.job[at].slot = slot; g_cp.job[at].request = request;
+    g_cp.job[at].carry = stride == 2u || stride == 4u;
     g_cp.reset = 0;
     g_cp.next_slot = (slot + 1u) % RK_CP_SLOTS;
     RK_CP_COUNT(RK_CP_D_JOBS);
@@ -204,7 +231,7 @@ static inline int rk_cp_drain(uint32_t jobs, uint64_t *power)
             return 0;
         }
         *power += rk_cp_power(job);
-        rk_cp_phase(g_cp.job[at].fm, g_cp.job[at].count, g_cp.job[at].slot);
+        rk_cp_phase(g_cp.job[at].fm, g_cp.job[at].count, g_cp.job[at].slot, g_cp.job[at].carry);
         g_cp.head = (at + 1u) % RK_CP_SLOTS;
         --g_cp.pending;
     }

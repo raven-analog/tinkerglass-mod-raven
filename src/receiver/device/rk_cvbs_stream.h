@@ -83,6 +83,8 @@ void rk_cvbs_set_pq_col_hi(float v);
 void rk_cvbs_set_pq_click_w(unsigned permille);
 void rk_cvbs_set_black_lift(unsigned permille);
 void rk_cvbs_set_pq_core(unsigned codes);
+void rk_cvbs_set_dark_colour(int on);  /* Picture Auto: less colour grain in the dark (default 1) */
+unsigned rk_cvbs_dark_noise(void);     /* the colour noise measured there, hundredths of a code */
 void rk_cvbs_set_setup_mode(int mode);
 unsigned rk_cvbs_chroma_pct(void);
 /* Picture: noise-adaptive filtering (docs/PICTURE-PLAN.md). Mode 0 sharp (the old pixels, bit for

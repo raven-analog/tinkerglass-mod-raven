@@ -856,6 +856,24 @@ static void write_view_status(const char *state, const char *msg)
     rename(tmp, p);
 }
 
+/* <run>/panel.locked: the panel really runs at the camera's rate (PhaseLock). The DVR takes every
+ * refresh then, see native_ui/capture.c. */
+static void publish_panel_locked(int locked)
+{
+    static int was = -1;
+    if (locked == was) return;
+    char p[256];
+    run_dir_path(p, sizeof p, "panel.locked");
+    if (locked) {
+        int fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return;
+        close(fd);
+    } else {
+        unlink(p);
+    }
+    was = locked;
+}
+
 static int read_view_state(char *state, size_t n)
 {
     char p[256], buf[128];
@@ -1133,6 +1151,9 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
             if (stop_requested()) break;
             receiver_running(start);
             cached_paused = start->demod_ready ? list_paused() : 0;
+            uint32_t mhz = fixed_height && V0.active && shared_canvas && !beam.failed ?
+                __atomic_load_n(&shared_canvas->beam.panel_hz_milli, __ATOMIC_RELAXED) : 0u;
+            publish_panel_locked(mhz > 45000u && mhz < 65000u);
         }
         vstats.loops++;
 #ifndef RK_NO_RAVEN_MENU
@@ -1576,6 +1597,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
                     uint64_t pushed_us = v0_now_us();
                     if (beam.front) v0_retire_beam_front(beam.front);   /* the worker armed one meanwhile */
                     beam.front = seeded_front;
+                    beam.bars_dst = NULL;
                     beam.handover = V0_BEAM_ARMING;
                     beam.arming_started_us = pushed_us;
                     beam.arming_push_us = pushed_us;
@@ -1669,6 +1691,7 @@ static int run_video0_loop(struct menu_start *start, int lock_fd)
         }
     }
 
+    publish_panel_locked(0);
     stop_jit_mode(&jit);
     stop_beam_mode(&beam);
 #ifndef RK_NO_RAVEN_MENU
